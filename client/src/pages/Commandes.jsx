@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'react-toastify';
-import { FiPlus, FiTruck, FiTrash2, FiLayers, FiLock, FiCheckCircle, FiPackage } from 'react-icons/fi';
+import { FiPlus, FiTruck, FiTrash2, FiLayers, FiLock, FiCheckCircle, FiPackage, FiDownload } from 'react-icons/fi';
 import EnTete from '../components/EnTete';
 import Modal from '../components/Modal';
-import { listerCommandes, creerCommande, mettreAJourTransport, supprimerCommande } from '../services/commandeService';
+import { listerCommandes, creerCommande, mettreAJourTransport, supprimerCommande, telechargerRapportMois } from '../services/commandeService';
 import { listerGroupes, creerGroupe, validerTransportGroupe, supprimerGroupe } from '../services/groupeCommandeService';
 import { listerFournisseurs, creerFournisseur } from '../services/fournisseurService';
 import { formaterGNF, formaterDate, aujourdhui } from '../utils/format';
@@ -90,6 +90,21 @@ export default function Commandes() {
     charger();
   };
 
+  // PDF des commandes du mois choisi (groupes, sous-commandes, objectifs et totaux)
+  const [pdfEnCours, setPdfEnCours] = useState(false);
+  const telechargerPdf = async () => {
+    const mois = dateFiltre.slice(0, 7);
+    setPdfEnCours(true);
+    try {
+      const blob = await telechargerRapportMois(mois);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = `commandes-${mois}.pdf`; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch { toast.error('Impossible de préparer le PDF.'); }
+    setPdfEnCours(false);
+  };
+
   const supprimerCmd = async (c) => {
     if (!confirm('Supprimer cette commande ?')) return;
     try { await supprimerCommande(c.id); charger(); } catch (err) { toast.error(err.response?.data?.message || 'Erreur.'); }
@@ -125,6 +140,9 @@ export default function Commandes() {
           <option value="mois">Mensuel</option>
         </select>
         <input type="date" value={dateFiltre} onChange={(e) => setDateFiltre(e.target.value)} className="input-champ !w-auto" />
+        <button onClick={telechargerPdf} disabled={pdfEnCours} className="btn-secondary ml-auto">
+          <FiDownload /> {pdfEnCours ? 'Préparation…' : `PDF de ${new Date(`${dateFiltre.slice(0, 7)}-15`).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })}`}
+        </button>
       </div>
 
       {/* ---------------- Groupes de commande ---------------- */}
@@ -134,6 +152,7 @@ export default function Commandes() {
             const cmds = g.Commandes || [];
             const pieces = cmds.reduce((a, c) => a + Number(c.quantite_totale), 0);
             const montant = cmds.reduce((a, c) => a + Number(c.montant_total), 0);
+            const objectifGroupe = cmds.reduce((a, c) => a + Number(c.objectif || 0), 0);
             const saisie = transports[`g${g.id}`];
             const apercu = pieces > 0 && saisie ? Math.round(Number(saisie) / pieces) : null;
             return (
@@ -165,6 +184,7 @@ export default function Commandes() {
                           <th className="pb-2 font-medium text-right">Montant</th>
                           <th className="pb-2 font-medium text-right">Transport</th>
                           <th className="pb-2 font-medium text-right">Coût réel / pièce</th>
+                          <th className="pb-2 font-medium text-right">Objectif</th>
                           <th className="pb-2"></th>
                         </tr>
                       </thead>
@@ -177,12 +197,17 @@ export default function Commandes() {
                             <td className="py-2.5 text-right whitespace-nowrap">{formaterGNF(c.montant_total)}</td>
                             <td className="py-2.5 text-right whitespace-nowrap">{g.transport_valide ? formaterGNF(c.transport) : <span className="text-slate-300">—</span>}</td>
                             <td className="py-2.5 text-right whitespace-nowrap font-semibold text-blue-700">{g.transport_valide ? formaterGNF(c.cout_reel) : <span className="text-slate-300">—</span>}</td>
+                            <td className="py-2.5 text-right whitespace-nowrap">
+                              <span className="font-semibold text-blue-700">{formaterGNF(c.objectif)}</span>
+                              {!g.transport_valide && <span className="block text-[10px] text-slate-400">sans transport</span>}
+                              {c.statut === 'amortie' && <span className="block text-[10px] text-emerald-600 font-medium">Objectif atteint</span>}
+                            </td>
                             <td className="py-2.5 text-right">
                               <button onClick={() => supprimerCmd(c)} className="text-slate-300 hover:text-red-600" title="Supprimer cette commande"><FiTrash2 size={14} /></button>
                             </td>
                           </tr>
                         ))}
-                        {cmds.length === 0 && <tr><td colSpan={7} className="text-center py-6 text-slate-400">Aucune commande dans ce groupe pour l'instant.</td></tr>}
+                        {cmds.length === 0 && <tr><td colSpan={8} className="text-center py-6 text-slate-400">Aucune commande dans ce groupe pour l'instant.</td></tr>}
                       </tbody>
                       {cmds.length > 0 && (
                         <tfoot>
@@ -191,7 +216,9 @@ export default function Commandes() {
                             <td className="pt-3 text-right">{pieces}</td>
                             <td className="pt-3 text-right whitespace-nowrap">{formaterGNF(montant)}</td>
                             <td className="pt-3 text-right whitespace-nowrap">{g.transport_valide ? formaterGNF(g.transport) : ''}</td>
-                            <td colSpan={2}></td>
+                            <td></td>
+                            <td className="pt-3 text-right whitespace-nowrap text-blue-700">{formaterGNF(objectifGroupe)}</td>
+                            <td></td>
                           </tr>
                         </tfoot>
                       )}

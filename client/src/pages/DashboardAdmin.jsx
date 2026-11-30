@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Doughnut } from 'react-chartjs-2';
 import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js';
 import {
-  FiDollarSign, FiShoppingBag, FiAlertTriangle, FiTrendingDown, FiBell, FiStar, FiCreditCard, FiGrid,
+  FiDollarSign, FiShoppingBag, FiAlertTriangle, FiTrendingDown, FiBell, FiStar, FiCreditCard, FiGrid, FiBox,
 } from 'react-icons/fi';
 import EnTete from '../components/EnTete';
 import Stat from '../components/Stat';
@@ -58,6 +58,18 @@ export default function DashboardAdmin() {
           <Stat icone={<FiBell />} titre="Notifications non lues" valeur={d?.notifications_non_lues ?? '—'} teinte="violet" />
         </Link>
       </div>
+
+      {/* Valeur du stock disponible (prix de vente) */}
+      <Link to="/produits" className="block mb-6 rounded-2xl hover:ring-2 hover:ring-blue-200 transition-shadow">
+        <div className="card flex flex-wrap items-center gap-4">
+          <span className="w-12 h-12 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0"><FiBox size={22} /></span>
+          <div className="flex-1 min-w-0">
+            <p className="text-sm text-slate-500">Valeur du stock disponible (au prix de vente)</p>
+            <p className="text-2xl font-bold text-slate-900">{formaterGNF(d?.stock_valeur)}</p>
+          </div>
+          <p className="text-sm text-slate-600">{d ? <><b>{Number(d.stock_pieces).toLocaleString('fr-FR')}</b> pièce{d.stock_pieces > 1 ? 's' : ''} · <b>{d.stock_articles}</b> article{d.stock_articles > 1 ? 's' : ''} en stock</> : '—'}</p>
+        </div>
+      </Link>
 
       <div className="card max-w-md">
         <h2 className="font-semibold text-slate-900 mb-4">Ventes du mois par moyen de paiement</h2>

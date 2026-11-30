@@ -36,6 +36,11 @@ exports.dashboardAdmin = async (req, res) => {
       CommandeSpeciale.count({ where: { boutique_id, statut: 'arrivee' } }),
       Depense.sum('montant', { where: { boutique_id, date_depense: { [Op.gte]: debutMois.toISOString().slice(0, 10) } } }),
     ]);
+    // Valeur du stock disponible : pièces en stock × prix de vente (prix normal)
+    const [stock] = await sequelize.query(`SELECT COALESCE(SUM(GREATEST(t.quantite, 0) * p.prix_normal), 0) AS valeur, COALESCE(SUM(GREATEST(t.quantite, 0)), 0) AS pieces,
+        COUNT(DISTINCT CASE WHEN t.quantite > 0 THEN p.id END) AS articles
+      FROM produit_tailles t JOIN produit_variantes v ON v.id = t.produit_variante_id JOIN produits p ON p.id = v.produit_id WHERE p.boutique_id = ?`,
+    { replacements: [boutique_id], type: sequelize.QueryTypes.SELECT });
     const chiffreAffairesJour = chiffreAffairesJourBrut || 0;
     const chiffreAffairesMois = chiffreAffairesMoisBrut || 0;
     const depensesMois = depensesMoisBrut || 0;
@@ -55,6 +60,9 @@ exports.dashboardAdmin = async (req, res) => {
       produits_stock_faible: produitsStockFaible,
       ventes_par_moyen_paiement: ventesParPaiement,
       notifications_non_lues: notificationsNonLues,
+      stock_valeur: Math.round(Number(stock?.valeur || 0)),
+      stock_pieces: Number(stock?.pieces || 0),
+      stock_articles: Number(stock?.articles || 0),
     });
   } catch (error) {
     res.status(500).json({ message: 'Erreur serveur.', erreur: error.message });

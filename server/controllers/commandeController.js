@@ -125,3 +125,34 @@ exports.supprimerCommande = async (req, res) => {
     res.status(500).json({ message: 'Erreur serveur.', erreur: error.message });
   }
 };
+
+// GET /api/commandes/rapport-mois?mois=AAAA-MM — PDF des commandes fournisseurs du mois (groupes, sous-commandes, totaux)
+exports.rapportMois = async (req, res) => {
+  try {
+    const { Boutique } = require('../models');
+    const { ecrireRapportCommandes } = require('../services/rapportCommandesPdf');
+    const m = String(req.query.mois || '').match(/^(\d{4})-(\d{2})$/);
+    const maintenant = new Date();
+    const annee = m ? Number(m[1]) : maintenant.getFullYear();
+    const mois = m ? Number(m[2]) : maintenant.getMonth() + 1;
+    const debut = `${annee}-${String(mois).padStart(2, '0')}-01`;
+    const fin = new Date(Date.UTC(annee, mois, 0)).toISOString().slice(0, 10);
+    const boutique_id = req.utilisateur.boutique_id;
+    const [groupes, seules, boutique] = await Promise.all([
+      GroupeCommande.findAll({
+        where: { boutique_id, date_commande: { [Op.between]: [debut, fin] } },
+        include: [{ model: Commande, include: [{ model: Fournisseur }] }],
+        order: [['date_commande', 'ASC'], ['id', 'ASC'], [Commande, 'id', 'ASC']],
+      }),
+      Commande.findAll({
+        where: { boutique_id, groupe_id: null, date_commande: { [Op.between]: [debut, fin] } },
+        include: [{ model: Fournisseur }],
+        order: [['date_commande', 'ASC'], ['id', 'ASC']],
+      }),
+      Boutique.findByPk(boutique_id),
+    ]);
+    ecrireRapportCommandes(res, { boutique, annee, mois, groupes, seules });
+  } catch (error) {
+    if (!res.headersSent) res.status(500).json({ message: 'Erreur serveur.', erreur: error.message });
+  }
+};
