@@ -27,7 +27,9 @@ const MOYENS_PAIEMENT = [
   { id: 2, nom: 'Paiement Marchand' },
 ];
 
-const ligneVide = () => ({ designation: '', taille: '', photo: null, image: null, prix: null });
+const ligneVide = () => ({ designation: '', taille: '', photo: null, image: null, prix: null, produit_taille_id: null, quantite: 1 });
+// Somme des prix des articles choisis dans le stock (= montant des articles à encaisser)
+const totalStock = (lignes) => lignes.filter((l) => l.produit_taille_id).reduce((s, l) => s + (Number(l.prix) || 0) * (Number(l.quantite) || 1), 0);
 const vide = () => ({ client_nom: '', client_telephone: '', adresse: '', lignes: [ligneVide()], montant_livraison: '', montant_a_encaisser: '', livreur: '', note: '', date_livraison: aujourdhui(), photo: null });
 
 // Photos de la livraison : un clic ouvre l'image en grand (avec la taille de chaque article)
@@ -70,7 +72,7 @@ export default function Livraisons() {
   const ouvrirEdition = (l) => {
     setEdition(l);
     setF({ client_nom: l.client_nom, client_telephone: l.client_telephone || '', adresse: l.adresse || '',
-      lignes: (l.articles || []).map((a) => ({ designation: a.designation, taille: a.taille || '', photo: null, image: a.image || null })),
+      lignes: (l.articles || []).map((a) => ({ designation: a.designation, taille: a.taille || '', photo: null, image: a.image || null, produit_taille_id: a.produit_taille_id || null, quantite: a.quantite || 1, prix: a.produit_taille_id ? String(Math.round(Number(a.prix ?? 0))) : null })),
       montant_livraison: Number(l.montant_livraison) || '', montant_a_encaisser: Number(l.montant_a_encaisser) || '', livreur: l.livreur || '', note: l.note || '',
       date_livraison: String(l.date_livraison).slice(0, 10), photo: null });
     setModal(true);
@@ -96,16 +98,12 @@ export default function Livraisons() {
   const ajouterDuStock = (a) => {
     setF((cur) => {
       const garde = cur.lignes.filter((l) => l.designation || l.taille || l.photo || l.image); // retire les lignes vides
-      const encaisser = Number(cur.montant_a_encaisser || 0) + Number(a.prix || 0);
-      return { ...cur, lignes: [...garde, { ...ligneVide(), designation: a.nom, taille: a.taille, image: a.image, prix: a.prix }], montant_a_encaisser: String(encaisser) };
+      return { ...cur, lignes: [...garde, { ...ligneVide(), designation: a.nom, taille: a.taille, image: a.image, prix: String(a.prix), produit_taille_id: a.produit_taille_id, quantite: 1 }] };
     });
     toast.success(`${a.nom} (taille ${a.taille}) ajouté.`, { autoClose: 1500 });
   };
-  const retirerLigne = (i) => setF((cur) => {
-    const l = cur.lignes[i];
-    const encaisser = l.prix ? Math.max(0, Number(cur.montant_a_encaisser || 0) - Number(l.prix)) : cur.montant_a_encaisser;
-    return { ...cur, lignes: cur.lignes.filter((_, k) => k !== i), montant_a_encaisser: l.prix ? String(encaisser) : encaisser };
-  });
+  const retirerLigne = (i) => setF((cur) => ({ ...cur, lignes: cur.lignes.filter((_, k) => k !== i) }));
+  const avecStock = f.lignes.some((l) => l.produit_taille_id);
 
   const majLigne = (i, patch) => setF((cur) => ({ ...cur, lignes: cur.lignes.map((l, k) => (k === i ? { ...l, ...patch } : l)) }));
 
@@ -115,7 +113,8 @@ export default function Livraisons() {
     try {
       const fd = new FormData();
       Object.entries(f).forEach(([k, v]) => { if (k !== 'lignes') fd.append(k, v ?? ''); });
-      fd.append('articles', JSON.stringify(f.lignes.map((l) => ({ designation: l.designation, taille: l.taille, image: l.photo ? null : l.image }))));
+      if (f.lignes.some((l) => l.produit_taille_id && (l.prix === '' || Number(l.prix) < 0))) { toast.error('Indiquez le prix de chaque article du stock.'); setEnregistrement(false); return; }
+      fd.append('articles', JSON.stringify(f.lignes.map((l) => ({ designation: l.designation, taille: l.taille, image: l.photo ? null : l.image, produit_taille_id: l.produit_taille_id || undefined, quantite: l.quantite || 1, prix: l.produit_taille_id ? Number(l.prix) : undefined }))));
       const photos = await Promise.all(f.lignes.map((l) => (l.photo ? compresserImage(l.photo) : null)));
       photos.forEach((ph, i) => { if (ph) fd.append(`image_${i}`, ph); });
       if (edition) await modifierLivraison(edition.id, fd); else await creerLivraison(fd);
@@ -128,11 +127,12 @@ export default function Livraisons() {
   };
 
   const valider = async (l, statut, motif, moyen) => {
-    if (statut !== 'livree' && l.statut === 'livree' && l.commande_en_ligne?.vente_id
-      && !window.confirm(`La vente ${l.commande_en_ligne.numero_recu} sera supprimée et le stock remis. Continuer ?`)) return;
+    const venteAuto = l.commande_en_ligne || l.vente_stock;
+    if (statut !== 'livree' && l.statut === 'livree' && venteAuto?.vente_id
+      && !window.confirm(`La vente ${venteAuto.numero_recu} sera supprimée${statut === 'annulee' ? ' et les articles remis en stock' : ''}. Continuer ?`)) return;
     try {
       const maj = await changerStatutLivraison(l.id, statut, motif, moyen);
-      const recu = maj?.commande_en_ligne?.numero_recu;
+      const recu = maj?.commande_en_ligne?.numero_recu || maj?.vente_stock?.numero_recu;
       toast.success(statut === 'livree' ? (recu ? `Livraison validée ✅ — vente ${recu} enregistrée` : 'Livraison validée ✅') : statut === 'annulee' ? 'Livraison annulée.' : 'Remise à livrer.');
       setAnnulation(null);
       setEncaissement(null);
@@ -197,6 +197,11 @@ export default function Livraisons() {
                       {l.commande_en_ligne.numero_recu && <> · <span className="whitespace-nowrap">vente {l.commande_en_ligne.numero_recu}</span></>}
                     </p>
                   )}
+                  {l.vente_stock && (
+                    <p className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 rounded-md px-2 py-0.5 mt-1 w-fit">
+                      Articles du stock (mis de côté){l.vente_stock.numero_recu && <> · <span className="whitespace-nowrap">vente {l.vente_stock.numero_recu}</span></>}
+                    </p>
+                  )}
                   {retard(l) && <p className="text-xs text-red-600 font-medium mt-1">En retard — prévue le {new Date(l.date_livraison).toLocaleDateString('fr-FR')}</p>}
                 </div>
               </div>
@@ -212,7 +217,7 @@ export default function Livraisons() {
               <div className="flex flex-wrap items-center gap-2 mt-3">
                 {l.statut === 'en_cours' ? (
                   <>
-                    <button onClick={() => (l.commande_en_ligne ? setEncaissement({ livraison: l, moyen: 3 }) : valider(l, 'livree'))} className="inline-flex items-center gap-1.5 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl px-4 py-2"><FiCheck /> Livrée</button>
+                    <button onClick={() => (l.commande_en_ligne || l.vente_stock ? setEncaissement({ livraison: l, moyen: 3 }) : valider(l, 'livree'))} className="inline-flex items-center gap-1.5 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl px-4 py-2"><FiCheck /> Livrée</button>
                     <button onClick={() => setAnnulation({ livraison: l, motif: '' })} className="inline-flex items-center gap-1.5 text-sm font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-xl px-4 py-2"><FiX /> Annulée</button>
                     <button onClick={() => ouvrirEdition(l)} className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg px-2.5 py-2"><FiEdit2 size={13} /> Modifier</button>
                   </>
@@ -258,7 +263,14 @@ export default function Livraisons() {
                       <label className="btn-secondary !py-2 text-xs cursor-pointer"><FiImage /> {l.photo || l.image ? 'Changer la photo' : 'Ajouter une photo'}
                         <input type="file" accept="image/*" className="hidden" onChange={(e) => majLigne(i, { photo: e.target.files[0] || null })} />
                       </label>
-                      {l.prix != null && <span className="text-xs font-medium text-blue-700 bg-blue-50 rounded-lg px-2 py-1">En stock · {formaterGNF(l.prix)}</span>}
+                      {l.produit_taille_id && (
+                        <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                          <span className="font-medium text-blue-700 bg-blue-50 rounded-lg px-2 py-1 whitespace-nowrap">Stock</span>
+                          Prix
+                          <input type="number" min="0" step="500" inputMode="numeric" className="input-champ !py-1.5 !w-28 text-right" value={l.prix ?? ''}
+                            onChange={(e) => majLigne(i, { prix: e.target.value })} aria-label={`Prix de ${l.designation}`} />
+                        </label>
+                      )}
                       {f.lignes.length > 1 && <button type="button" onClick={() => retirerLigne(i)} className="ml-auto text-slate-400 hover:text-red-500" title="Retirer cet article"><FiTrash2 size={16} /></button>}
                     </div>
                   </div>
@@ -268,7 +280,13 @@ export default function Livraisons() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div><label className="etiquette">Montant de la livraison (frais)</label><input type="number" min="0" className="input-champ" value={f.montant_livraison} onChange={(e) => setF({ ...f, montant_livraison: e.target.value })} /></div>
-              <div><label className="etiquette">Montant à encaisser (facultatif)</label><input type="number" min="0" className="input-champ" placeholder="Prix de l'article si payé à la livraison" value={f.montant_a_encaisser} onChange={(e) => setF({ ...f, montant_a_encaisser: e.target.value })} /></div>
+              {avecStock ? (
+                <div><label className="etiquette">Montant à encaisser (articles)</label>
+                  <p className="input-champ bg-slate-50 font-semibold text-slate-900">{formaterGNF(totalStock(f.lignes))}</p>
+                  <p className="text-[11px] text-slate-500 mt-1">Somme des prix des articles. Changez le prix de chaque article ci-dessus.</p></div>
+              ) : (
+                <div><label className="etiquette">Montant à encaisser (facultatif)</label><input type="number" min="0" className="input-champ" placeholder="Prix de l'article si payé à la livraison" value={f.montant_a_encaisser} onChange={(e) => setF({ ...f, montant_a_encaisser: e.target.value })} /></div>
+              )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div><label className="etiquette">Livreur (facultatif)</label><input className="input-champ" value={f.livreur} onChange={(e) => setF({ ...f, livreur: e.target.value })} /></div>
@@ -288,7 +306,7 @@ export default function Livraisons() {
       {encaissement && (
         <Modal titre={`Livraison ${encaissement.livraison.numero} effectuée`} onClose={() => setEncaissement(null)}>
           <div className="space-y-4">
-            <p className="text-sm text-slate-600">C'est une commande de la boutique en ligne ({encaissement.livraison.commande_en_ligne.reference}) : la vente est enregistrée automatiquement et le stock mis à jour.</p>
+            <p className="text-sm text-slate-600">{encaissement.livraison.vente_stock ? 'Les articles viennent du stock : la vente est enregistrée automatiquement, au prix de chaque article.' : <>C'est une commande de la boutique en ligne ({encaissement.livraison.commande_en_ligne.reference}) : la vente est enregistrée automatiquement et le stock mis à jour.</>}</p>
             <div>
               <label className="etiquette">Comment le client a-t-il payé ?</label>
               <div className="grid grid-cols-3 gap-2">
@@ -299,7 +317,7 @@ export default function Livraisons() {
               </div>
             </div>
             <div className="rounded-xl bg-slate-50 p-3 text-sm space-y-1 tabular-nums">
-              <p className="flex justify-between"><span>Vente (articles)</span><b>{formaterGNF(encaissement.livraison.commande_en_ligne.montant_articles)}</b></p>
+              <p className="flex justify-between"><span>Vente (articles)</span><b>{formaterGNF((encaissement.livraison.commande_en_ligne || encaissement.livraison.vente_stock).montant_articles)}</b></p>
               <p className="flex justify-between text-slate-500"><span>Frais de livraison (restent dans Livraisons)</span><span>{formaterGNF(encaissement.livraison.montant_livraison)}</span></p>
               <p className="flex justify-between font-bold text-slate-900 pt-1 border-t border-slate-200"><span>Encaissé auprès du client</span><span>{formaterGNF(encaissement.livraison.montant_a_encaisser)}</span></p>
             </div>

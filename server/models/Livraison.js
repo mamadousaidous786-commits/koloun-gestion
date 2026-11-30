@@ -22,6 +22,7 @@ const Livraison = sequelize.define('Livraison', {
   cree_par: DataTypes.INTEGER,
   valide_par: DataTypes.INTEGER,
   date_validation: DataTypes.DATE,
+  vente_id: DataTypes.INTEGER, // vente créée automatiquement à la validation (articles choisis dans le stock)
 }, { tableName: 'livraisons', updatedAt: false });
 
 module.exports = Livraison;

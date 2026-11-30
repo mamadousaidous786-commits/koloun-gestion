@@ -1,6 +1,7 @@
 const { Op } = require('sequelize');
 const { sequelize, Livraison, LivraisonArticle, Utilisateur, Notification } = require('../models');
 const { enregistrerVenteEnLigne, annulerVenteEnLigne } = require('../utils/venteEnLigne');
+const stock = require('../utils/livraisonStock'); // articles choisis dans le stock : stock retenu + vente à la validation
 
 // Livraisons issues de Koloun Boutique : référence de la commande et vente enregistrée (pour l'affichage)
 async function avecCommandesEnLigne(liste) {
@@ -11,9 +12,16 @@ async function avecCommandesEnLigne(liste) {
      FROM boutique_commandes c LEFT JOIN ventes v ON v.id = c.vente_id WHERE c.livraison_id IN (${ids.map(Number).join(',')})`,
     { type: sequelize.QueryTypes.SELECT }).catch(() => []);
   const parLivraison = new Map(lignes.map((c) => [c.livraison_id, c]));
+  // Livraisons avec des articles du stock : montant des articles et vente créée à la validation
+  const ventes = liste.some((l) => l.vente_id)
+    ? new Map((await sequelize.query(`SELECT id, numero_recu FROM ventes WHERE id IN (${liste.filter((l) => l.vente_id).map((l) => Number(l.vente_id)).join(',')})`, { type: sequelize.QueryTypes.SELECT })).map((v) => [v.id, v.numero_recu]))
+    : new Map();
   return liste.map((l) => {
     const c = parLivraison.get(l.id);
-    return c ? { ...l, commande_en_ligne: { reference: c.reference, montant_articles: Math.round(Number(c.total_final)), vente_id: c.vente_id, numero_recu: c.numero_recu } } : l;
+    if (c) return { ...l, commande_en_ligne: { reference: c.reference, montant_articles: Math.round(Number(c.total_final)), vente_id: c.vente_id, numero_recu: c.numero_recu } };
+    const duStock = (l.articles || []).filter((a) => a.produit_taille_id);
+    if (!duStock.length) return l;
+    return { ...l, vente_stock: { montant_articles: duStock.reduce((s, a) => s + Math.round(Number(a.prix ?? 0)) * Number(a.quantite || 1), 0), vente_id: l.vente_id || null, numero_recu: ventes.get(l.vente_id) || null } };
   });
 }
 
@@ -31,10 +39,31 @@ function lignesArticles(req) {
       designation: String(l.designation || '').trim(),
       taille: String(l.taille || '').trim() || null,
       image: fichiers[`image_${i}`] || (l.image ? String(l.image) : null),
+      produit_taille_id: Number(l.produit_taille_id) || null,
+      quantite: Math.min(20, Math.max(1, Math.floor(Number(l.quantite) || 1))),
+      prix: l.produit_taille_id && l.prix !== undefined && l.prix !== '' && l.prix !== null ? Math.max(0, Math.round(nombre(l.prix))) : null,
     }))
     .filter((l) => l.designation || l.taille || l.image) // une ligne vide est ignorée ; nom, taille et photo sont facultatifs
     .map((l) => ({ ...l, designation: l.designation || 'Article' }));
 }
+
+// Articles du stock : on vérifie qu'ils existent (dans cette boutique) et on garde leur prix normal
+async function completerLignes(lignes, boutique_id, transaction) {
+  const ids = lignes.filter((l) => l.produit_taille_id).map((l) => l.produit_taille_id);
+  if (!ids.length) return lignes;
+  const infos = await sequelize.query(`SELECT t.id, t.taille, p.nom, p.prix_normal FROM produit_tailles t JOIN produit_variantes v ON v.id = t.produit_variante_id
+    JOIN produits p ON p.id = v.produit_id WHERE t.id IN (${ids.map(Number).join(',')}) AND p.boutique_id = ?`, { type: sequelize.QueryTypes.SELECT, replacements: [boutique_id], transaction });
+  const parId = new Map(infos.map((x) => [x.id, x]));
+  return lignes.map((l) => {
+    if (!l.produit_taille_id) return { ...l, prix: null };
+    const x = parId.get(l.produit_taille_id);
+    if (!x) throw Object.assign(new Error(`« ${l.designation} » n'existe plus dans le stock.`), { code: 409 });
+    const normal = Math.round(Number(x.prix_normal));
+    return { ...l, designation: l.designation || x.nom, taille: l.taille || x.taille, prix_normal: normal, prix: l.prix ?? normal };
+  });
+}
+// Montant à encaisser : la somme des prix des articles du stock (sinon le montant saisi)
+const montantArticles = (lignes) => lignes.filter((l) => l.produit_taille_id).reduce((s, l) => s + Number(l.prix || 0) * l.quantite, 0);
 
 // Anciennes livraisons (sans lignes) : on fabrique une ligne à partir des champs d'origine
 function avecArticles(l) {
@@ -79,10 +108,12 @@ exports.lister = async (req, res) => {
 
 // POST /api/livraisons (multipart : articles = JSON [{designation, taille}], photos image_0, image_1…) -- tous les utilisateurs
 exports.creer = async (req, res) => {
+  let t;
   try {
     const boutique_id = req.utilisateur.boutique_id;
     const { client_nom, client_telephone, adresse, livreur, note } = req.body;
-    const lignes = lignesArticles(req);
+    t = await sequelize.transaction();
+    const lignes = await completerLignes(lignesArticles(req), boutique_id, t);
     if (lignes.length === 0) return res.status(400).json({ message: "Ajoutez au moins un article (nom, taille ou photo)." });
     const date_livraison = jourValide(req.body.date_livraison);
 
@@ -97,28 +128,40 @@ exports.creer = async (req, res) => {
       adresse: adresse || null,
       ...resume(lignes),
       montant_livraison: Math.max(0, nombre(req.body.montant_livraison)),
-      montant_a_encaisser: Math.max(0, nombre(req.body.montant_a_encaisser)),
+      montant_a_encaisser: lignes.some((l) => l.produit_taille_id) ? montantArticles(lignes) : Math.max(0, nombre(req.body.montant_a_encaisser)),
       livreur: livreur || null,
       note: note || null,
       cree_par: req.utilisateur.id,
-    });
-    await LivraisonArticle.bulkCreate(lignes.map((l) => ({ ...l, livraison_id: livraison.id })));
+    }, { transaction: t });
+    await LivraisonArticle.bulkCreate(lignes.map((l) => ({ ...l, livraison_id: livraison.id, stock_retire: false })), { transaction: t });
+    await stock.retirerStock(livraison, t); // la taille n'est plus disponible ailleurs
+    await t.commit(); t = null;
     prevenir(req, 'livraison_nouvelle', `Nouvelle livraison ${livraison.numero} : ${livraison.article} pour ${livraison.client_nom}${livraison.adresse ? ` (${livraison.adresse})` : ''}.`);
     res.status(201).json(avecArticles(await Livraison.findByPk(livraison.id, { include: INCLUS })));
   } catch (error) {
+    if (t) await t.rollback().catch(() => {});
+    if (error.code && error.code < 500) return res.status(error.code).json({ message: error.message });
     res.status(500).json({ message: 'Erreur serveur.', erreur: error.message });
   }
 };
 
 // PUT /api/livraisons/:id -- modifier une livraison encore en cours
 exports.modifier = async (req, res) => {
+  let t;
   try {
     const l = await Livraison.findOne({ where: { id: req.params.id, boutique_id: req.utilisateur.boutique_id } });
     if (!l) return res.status(404).json({ message: 'Livraison introuvable.' });
     if (l.statut !== 'en_cours' && req.utilisateur.role !== 'admin') return res.status(400).json({ message: 'Cette livraison est déjà clôturée.' });
     const b = req.body;
-    const lignes = lignesArticles(req);
-    if (lignes.length === 0) return res.status(400).json({ message: 'Ajoutez au moins un article (nom, taille ou photo).' });
+    t = await sequelize.transaction();
+    const lignes = await completerLignes(lignesArticles(req), req.utilisateur.boutique_id, t);
+    if (lignes.length === 0) { await t.rollback(); return res.status(400).json({ message: 'Ajoutez au moins un article (nom, taille ou photo).' }); }
+    const avaitStock = (await stock.lignesStock(l.id, t)).length > 0;
+    if (l.statut !== 'en_cours' && (avaitStock || lignes.some((x) => x.produit_taille_id))) {
+      await t.rollback();
+      return res.status(400).json({ message: 'Remettez d\'abord la livraison « à livrer » pour changer des articles du stock.' });
+    }
+    await stock.rendreStock(l.id, t); // l'ancien choix revient en stock, puis le nouveau est retiré
     await l.update({
       client_nom: (b.client_nom ?? l.client_nom ?? '').trim() || 'Client',
       client_telephone: b.client_telephone ?? l.client_telephone,
@@ -126,14 +169,20 @@ exports.modifier = async (req, res) => {
       ...resume(lignes),
       date_livraison: b.date_livraison ? jourValide(b.date_livraison) : l.date_livraison,
       montant_livraison: b.montant_livraison !== undefined ? Math.max(0, nombre(b.montant_livraison)) : l.montant_livraison,
-      montant_a_encaisser: b.montant_a_encaisser !== undefined ? Math.max(0, nombre(b.montant_a_encaisser)) : l.montant_a_encaisser,
+      montant_a_encaisser: lignes.some((x) => x.produit_taille_id) ? montantArticles(lignes)
+        : b.montant_a_encaisser !== undefined ? Math.max(0, nombre(b.montant_a_encaisser)) : l.montant_a_encaisser,
       livreur: b.livreur ?? l.livreur,
       note: b.note ?? l.note,
-    });
-    await LivraisonArticle.destroy({ where: { livraison_id: l.id } });
-    await LivraisonArticle.bulkCreate(lignes.map((x) => ({ ...x, livraison_id: l.id })));
-    res.json(avecArticles(await Livraison.findByPk(l.id, { include: INCLUS })));
+    }, { transaction: t });
+    await LivraisonArticle.destroy({ where: { livraison_id: l.id }, transaction: t });
+    await LivraisonArticle.bulkCreate(lignes.map((x) => ({ ...x, livraison_id: l.id, stock_retire: false })), { transaction: t });
+    if (l.statut !== 'annulee') await stock.retirerStock(l, t);
+    await t.commit(); t = null;
+    const [maj] = await avecCommandesEnLigne([avecArticles(await Livraison.findByPk(l.id, { include: INCLUS }))]);
+    res.json(maj);
   } catch (error) {
+    if (t) await t.rollback().catch(() => {});
+    if (error.code && error.code < 500) return res.status(error.code).json({ message: error.message });
     res.status(500).json({ message: 'Erreur serveur.', erreur: error.message });
   }
 };
@@ -156,10 +205,14 @@ exports.changerStatut = async (req, res) => {
     const etaitLivree = l.statut === 'livree';
     t = await sequelize.transaction();
     let vente = null;
+    // Articles du stock : retenus tant que la livraison n'est pas annulée
+    if (l.statut === 'annulee' && statut !== 'annulee') await stock.retirerStock(l, t);
     if (statut === 'livree' && !etaitLivree) {
-      vente = await enregistrerVenteEnLigne(l, { utilisateur_id: req.utilisateur.id, moyen_paiement_id: req.body.moyen_paiement_id }, t);
+      vente = await enregistrerVenteEnLigne(l, { utilisateur_id: req.utilisateur.id, moyen_paiement_id: req.body.moyen_paiement_id }, t)
+        || await stock.creerVente(l, { utilisateur_id: req.utilisateur.id, moyen_paiement_id: req.body.moyen_paiement_id }, t);
     }
-    if (etaitLivree && statut !== 'livree') await annulerVenteEnLigne(l, t);
+    if (etaitLivree && statut !== 'livree') { await annulerVenteEnLigne(l, t); await stock.supprimerVente(l, t); }
+    if (statut === 'annulee' && l.statut !== 'annulee') await stock.rendreStock(l.id, t); // la taille revient en stock
     await l.update({
       statut,
       motif: statut === 'annulee' ? motif.trim().slice(0, 255) : null,
@@ -183,11 +236,19 @@ exports.changerStatut = async (req, res) => {
 
 // DELETE /api/livraisons/:id -- administrateur
 exports.supprimer = async (req, res) => {
+  let t;
   try {
-    const n = await Livraison.destroy({ where: { id: req.params.id, boutique_id: req.utilisateur.boutique_id } });
-    if (!n) return res.status(404).json({ message: 'Livraison introuvable.' });
+    const l = await Livraison.findOne({ where: { id: req.params.id, boutique_id: req.utilisateur.boutique_id } });
+    if (!l) return res.status(404).json({ message: 'Livraison introuvable.' });
+    t = await sequelize.transaction();
+    // Pas encore livrée : les articles du stock reviennent en stock (une livraison livrée garde sa vente)
+    if (l.statut !== 'livree') await stock.rendreStock(l.id, t);
+    await LivraisonArticle.destroy({ where: { livraison_id: l.id }, transaction: t });
+    await l.destroy({ transaction: t });
+    await t.commit();
     res.json({ message: 'Livraison supprimée.' });
   } catch (error) {
+    if (t) await t.rollback().catch(() => {});
     res.status(500).json({ message: 'Erreur serveur.', erreur: error.message });
   }
 };

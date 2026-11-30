@@ -324,4 +324,27 @@ module.exports = async function migrerBoutique(sequelize) {
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY uniq_journee (boutique_id, date_jour)
   )`));
+
+  // Livraisons saisies dans Gestion avec des articles du stock (prix par article, stock retenu, vente à la validation)
+  await etape('livraisons.stock', async () => {
+    for (const [col, def] of [['produit_taille_id', 'INT NULL'], ['quantite', 'INT NOT NULL DEFAULT 1'], ['prix', 'DECIMAL(12,2) NULL'], ['prix_normal', 'DECIMAL(12,2) NULL'], ['stock_retire', 'TINYINT(1) NOT NULL DEFAULT 0']]) {
+      if (!(await colonneExiste('livraison_articles', col))) await q(`ALTER TABLE livraison_articles ADD COLUMN ${col} ${def}`);
+    }
+    if (!(await colonneExiste('livraisons', 'vente_id'))) await q('ALTER TABLE livraisons ADD COLUMN vente_id INT NULL');
+  });
+
+  // Dettes avec des articles du stock (prix par article ; le stock est retiré à l'enregistrement)
+  await etape('dette_articles', () => q(`CREATE TABLE IF NOT EXISTS dette_articles (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    dette_id INT NOT NULL,
+    produit_taille_id INT NULL,
+    produit_nom VARCHAR(200) NOT NULL,
+    taille VARCHAR(30) NULL,
+    image VARCHAR(500) NULL,
+    quantite INT NOT NULL DEFAULT 1,
+    prix_normal DECIMAL(12,2) NULL,
+    prix DECIMAL(12,2) NOT NULL,
+    stock_retire TINYINT(1) NOT NULL DEFAULT 1,
+    KEY idx_dette_articles (dette_id)
+  )`));
 };
