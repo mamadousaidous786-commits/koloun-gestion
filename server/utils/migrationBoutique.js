@@ -303,4 +303,25 @@ module.exports = async function migrerBoutique(sequelize) {
     }
     console.log('🏷️  Black Friday -30 % activé sur les articles actuels (jusqu\'au 29/11 23:59).');
   });
+
+  // Reçu de réservation partageable (lien secret)
+  await etape('reservations.recu_token', async () => {
+    if (!(await colonneExiste('reservations', 'recu_token'))) await q('ALTER TABLE reservations ADD COLUMN recu_token VARCHAR(40) NULL, ADD UNIQUE KEY uniq_resa_recu (recu_token)');
+  });
+
+  // Comptabilité : journées validées (argent compté et rangé)
+  await etape('journees_validees', () => q(`CREATE TABLE IF NOT EXISTS journees_validees (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    boutique_id INT NOT NULL,
+    date_jour DATE NOT NULL,
+    nombre_ventes INT NOT NULL DEFAULT 0,
+    total DECIMAL(14,2) NOT NULL DEFAULT 0,
+    total_cash DECIMAL(14,2) NOT NULL DEFAULT 0,
+    total_om DECIMAL(14,2) NOT NULL DEFAULT 0,
+    total_pm DECIMAL(14,2) NOT NULL DEFAULT 0,
+    note VARCHAR(255) NULL,
+    valide_par INT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uniq_journee (boutique_id, date_jour)
+  )`));
 };

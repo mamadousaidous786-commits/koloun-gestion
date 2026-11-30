@@ -290,3 +290,35 @@ exports.annuler = async (req, res) => {
 module.exports.numeroReservation = numeroReservation;
 module.exports.charger = charger;
 module.exports.JOURS_RESERVATION = JOURS_RESERVATION;
+
+// ------------------------------------------------------------ Reçu de réservation (PDF, partageable par WhatsApp)
+const crypto = require('crypto');
+const { Boutique } = require('../models');
+const { envoyerRecuReservation } = require('../services/recuService');
+const urlBase = (req) => `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
+
+// GET /api/reservations/:id/recu — prépare le lien public du reçu
+exports.recu = async (req, res) => {
+  try {
+    const [r] = await sequelize.query('SELECT id, numero, total, client_telephone, recu_token FROM reservations WHERE id = ? AND boutique_id = ?',
+      { ...SELECT, replacements: [req.params.id, req.utilisateur.boutique_id] });
+    if (!r) throw erreur(404, 'Réservation introuvable.');
+    let token = r.recu_token;
+    if (!token) {
+      token = crypto.randomBytes(16).toString('hex'); // impossible à deviner
+      await sequelize.query('UPDATE reservations SET recu_token = ? WHERE id = ?', { replacements: [token, r.id] });
+    }
+    res.json({ lien_public: `${urlBase(req)}/api/reservations/recu/${token}`, numero: r.numero, total: Math.round(Number(r.total)), client_telephone: r.client_telephone });
+  } catch (e) { repondreErreur(res, e); }
+};
+
+// GET /api/reservations/recu/:token — le reçu (sans connexion, grâce au jeton secret) ; toujours à jour
+exports.recuPublic = async (req, res) => {
+  try {
+    const [r] = await sequelize.query('SELECT id, boutique_id FROM reservations WHERE recu_token = ?', { ...SELECT, replacements: [String(req.params.token)] });
+    if (!r) return res.status(404).send('Reçu introuvable.');
+    const [complete] = await charger(r.boutique_id, { id: r.id });
+    const boutique = await Boutique.findByPk(r.boutique_id);
+    envoyerRecuReservation(complete, boutique, res);
+  } catch (e) { res.status(500).send('Erreur serveur.'); }
+};

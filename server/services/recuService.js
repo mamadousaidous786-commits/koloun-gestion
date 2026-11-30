@@ -123,7 +123,7 @@ function dessinerRecu(doc, d) {
   const yMerci = Math.max(y + 50, 640);
   doc.fillColor(TEXTE).font('Times-Italic').fontSize(12).text('Merci pour votre confiance.', 0, yMerci, { width: doc.page.width, align: 'center', lineBreak: false });
   doc.fillColor(GRIS_T).font('Helvetica').fontSize(7.5)
-    .text('Les articles vendus ne sont ni repris ni échangés sans présentation de ce reçu.', 0, yMerci + 20, { width: doc.page.width, align: 'center', lineBreak: false });
+    .text(d.mention || 'Les articles vendus ne sont ni repris ni échangés sans présentation de ce reçu.', 0, yMerci + 20, { width: doc.page.width, align: 'center', lineBreak: false });
 
   pied(doc);
 }
@@ -180,6 +180,33 @@ function donneesCommandeSpeciale(c, boutique) {
   };
 }
 
+// Reçu de réservation : articles mis de côté, montant à payer au retrait
+const STATUT_RESA = { a_confirmer: 'À confirmer', en_attente: 'Mis de côté', retiree: 'Retirée', annulee: 'Annulée' };
+function donneesReservation(r, boutique) {
+  const lignes = (r.articles || []).map((a) => ({
+    designation: a.taille ? `${a.produit_nom} (Taille ${a.taille})` : a.produit_nom,
+    qte: a.quantite,
+    normal: a.prix_normal ?? a.prix,
+    reduit: a.prix,
+    total: Number(a.prix) * Number(a.quantite),
+  }));
+  const paiement = [['Statut', STATUT_RESA[r.statut] || r.statut], ['Paiement', 'Au retrait']];
+  if (r.date_expiration && ['a_confirmer', 'en_attente'].includes(r.statut)) paiement.push(['À retirer avant le', dateFR(r.date_expiration).slice(0, 10)]);
+  else if (r.date_retrait_prevue && r.statut !== 'retiree') paiement.push(['Passage prévu le', dateFR(r.date_retrait_prevue).slice(0, 10)]);
+  return {
+    boutique: { ...boutique.toJSON?.() ? boutique.toJSON() : boutique },
+    titre: 'RÉSERVATION',
+    numero: r.numero,
+    date: dateFR(r.created_at || new Date()).slice(0, 10),
+    client: r.client_nom,
+    soustitre: r.client_telephone ? `Réservation · ${String(r.client_telephone).replace(/^224(?=\d{9}$)/, '')}` : 'Réservation',
+    lignes,
+    total: r.total,
+    paiement,
+    mention: 'Présentez ce reçu à la boutique (Lambanyi, Forage Dadis) pour retirer vos articles.',
+  };
+}
+
 function ecrire(res, donnees, nomFichier) {
   const doc = nouveauDocument();
   res.setHeader('Content-Type', 'application/pdf');
@@ -204,4 +231,6 @@ function genererRecuPDF(vente, boutique) {
 const envoyerRecuPDF = (vente, boutique, res) => ecrire(res, donneesVente(vente, boutique), `recu-${vente.numero_recu}.pdf`);
 const envoyerRecuCommandeSpeciale = (commande, boutique, res) => ecrire(res, donneesCommandeSpeciale(commande, boutique), `recu-commande-${commande.id}.pdf`);
 
-module.exports = { genererRecuPDF, envoyerRecuPDF, envoyerRecuCommandeSpeciale };
+const envoyerRecuReservation = (reservation, boutique, res) => ecrire(res, donneesReservation(reservation, boutique), `reservation-${reservation.numero}.pdf`);
+
+module.exports = { genererRecuPDF, envoyerRecuPDF, envoyerRecuCommandeSpeciale, envoyerRecuReservation };

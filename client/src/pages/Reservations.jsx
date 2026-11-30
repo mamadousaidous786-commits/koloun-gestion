@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'react-toastify';
-import { FiBookmark, FiGlobe, FiPlus, FiMinus, FiSearch, FiX, FiCheck, FiPrinter, FiPhone, FiCalendar, FiImage, FiTrash2 } from 'react-icons/fi';
+import { FiBookmark, FiGlobe, FiPlus, FiMinus, FiSearch, FiX, FiCheck, FiPrinter, FiPhone, FiCalendar, FiImage, FiTrash2, FiFileText } from 'react-icons/fi';
 import { FaWhatsapp } from 'react-icons/fa';
 import EnTete from '../components/EnTete';
 import Modal from '../components/Modal';
@@ -8,7 +8,7 @@ import ChampClient from '../components/ChampClient';
 import { listerProduits } from '../services/produitService';
 import { listerClients } from '../services/clientService';
 import { genererRecu } from '../services/venteService';
-import { listerReservations, creerReservation, retirerReservation, annulerReservation, confirmerReservation, prolongerReservation } from '../services/reservationService';
+import { listerReservations, creerReservation, retirerReservation, annulerReservation, confirmerReservation, prolongerReservation, recuReservation } from '../services/reservationService';
 import { urlFichier } from '../utils/fichiers';
 import { formaterGNF, formaterDate, lienWhatsApp, lienAppel, aujourdhui } from '../utils/format';
 
@@ -59,6 +59,24 @@ const heuresRestantes = (r) => (r.date_expiration ? (new Date(r.date_expiration)
 const dateLimite = (d) => new Date(d).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
 export function messageRappel(r) {
   return `Bonjour ${r.client_nom} 👋\n\nPetit rappel de Koloun Luxure : vos articles réservés (*${r.numero}*, ${formaterGNF(r.total)}) vous attendent à la boutique de Lambanyi jusqu'au *${dateLimite(r.date_expiration)}*.\n\nPassé ce délai, ils seront remis en vente. Un empêchement ? Répondez-nous, on peut vous laisser quelques jours de plus.`;
+}
+
+// Reçu de réservation (PDF au même modèle que le reçu de vente), ouvert ou envoyé par WhatsApp
+async function ouvrirRecuReservation(id) {
+  const onglet = window.open('', '_blank');
+  try {
+    const r = await recuReservation(id);
+    if (onglet) onglet.location.href = r.lien_public; else window.location.href = r.lien_public;
+  } catch { toast.error('Impossible de préparer le reçu.'); onglet?.close(); }
+}
+async function envoyerRecuReservationWhatsApp(resa) {
+  const onglet = window.open('', '_blank');
+  try {
+    const r = await recuReservation(resa.id);
+    const message = `Bonjour ${resa.client_nom} 👋\n\nVoici le reçu de votre réservation *${r.numero}* chez Koloun Luxure (${formaterGNF(r.total)}, à régler au retrait) :\n${r.lien_public}\n\n📍 Boutique Koloun Luxure, Lambanyi (Forage Dadis). Merci de votre confiance !`;
+    const lien = lienWhatsApp(r.client_telephone || resa.client_telephone, message);
+    if (onglet) onglet.location.href = lien; else window.location.href = lien;
+  } catch { toast.error("Impossible de préparer l'envoi WhatsApp."); onglet?.close(); }
 }
 
 async function envoyerRecuWhatsApp(venteId) {
@@ -200,6 +218,7 @@ export default function Reservations() {
                 <a href={lienWhatsApp(confirmee.client_telephone, messageReservation(confirmee))} target="_blank" rel="noreferrer" onClick={() => setConfirmee(null)}
                   className="btn-primary flex-1 !bg-none !bg-emerald-600 hover:!bg-emerald-700"><FaWhatsapp size={17} /> Envoyer par WhatsApp</a>
               )}
+              {confirmee.client_telephone && <button onClick={() => { envoyerRecuReservationWhatsApp(confirmee); setConfirmee(null); }} className="btn-secondary flex-1 text-emerald-700"><FaWhatsapp size={17} /> Reçu par WhatsApp</button>}
               {confirmee.client_telephone && <a href={lienAppel(confirmee.client_telephone)} className="btn-secondary flex-1"><FiPhone /> Appeler {telLisible(confirmee.client_telephone)}</a>}
               <button onClick={() => setConfirmee(null)} className="btn-secondary">Plus tard</button>
             </div>
@@ -288,18 +307,16 @@ function CarteReservation({ r, onRetirer, onConfirmer, onAnnuler, onProlonger })
             <button onClick={() => envoyerRecuWhatsApp(r.vente_id)} className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg px-2.5 py-1.5"><FaWhatsapp size={14} /> Reçu par WhatsApp</button>
           </div>
         )}
-        {['a_confirmer', 'en_attente'].includes(r.statut) && r.client_telephone && (
+        {['a_confirmer', 'en_attente'].includes(r.statut) && (
           <div className="flex flex-wrap gap-2">
-            <a href={lienAppel(r.client_telephone)} className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg px-2.5 py-1.5"><FiPhone size={13} /> Appeler</a>
-            {r.statut === 'en_attente' && (
-              <a href={lienWhatsApp(r.client_telephone, messageReservation(r))} target="_blank" rel="noreferrer"
-                className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg px-2.5 py-1.5"><FaWhatsapp size={14} /> Bon de réservation</a>
-            )}
-            {r.statut === 'en_attente' && r.date_expiration && (
+            <button onClick={() => ouvrirRecuReservation(r.id)} className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg px-2.5 py-1.5"><FiFileText size={13} /> Reçu</button>
+            {r.client_telephone && <button onClick={() => envoyerRecuReservationWhatsApp(r)} className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg px-2.5 py-1.5"><FaWhatsapp size={14} /> Reçu par WhatsApp</button>}
+            {r.client_telephone && <a href={lienAppel(r.client_telephone)} className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg px-2.5 py-1.5"><FiPhone size={13} /> Appeler</a>}
+            {r.statut === 'en_attente' && r.date_expiration && r.client_telephone && (
               <a href={lienWhatsApp(r.client_telephone, messageRappel(r))} target="_blank" rel="noreferrer"
                 className={`inline-flex items-center gap-1 text-xs font-medium rounded-lg px-2.5 py-1.5 ${heuresRestantes(r) < 24 ? 'text-white bg-emerald-600 hover:bg-emerald-700' : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100'}`}><FaWhatsapp size={14} /> Rappel</a>
             )}
-            {r.statut === 'a_confirmer' && (
+            {r.statut === 'a_confirmer' && r.client_telephone && (
               <a href={lienWhatsApp(r.client_telephone, `Bonjour ${r.client_nom}, Koloun Luxure a bien reçu votre réservation ${r.numero}. `)} target="_blank" rel="noreferrer"
                 className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg px-2.5 py-1.5"><FaWhatsapp size={14} /> Écrire</a>
             )}

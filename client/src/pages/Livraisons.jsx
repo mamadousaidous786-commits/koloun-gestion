@@ -1,11 +1,13 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { toast } from 'react-toastify';
-import { FiTruck, FiPlus, FiImage, FiPhone, FiMapPin, FiCheck, FiX, FiTrash2, FiRotateCcw, FiEdit2 } from 'react-icons/fi';
+import { FiTruck, FiPlus, FiImage, FiPhone, FiMapPin, FiCheck, FiX, FiTrash2, FiRotateCcw, FiEdit2, FiBox } from 'react-icons/fi';
 import EnTete from '../components/EnTete';
 import Modal from '../components/Modal';
 import BoutonsContact from '../components/BoutonsContact';
 import VisionneusePhotos from '../components/VisionneusePhotos';
 import CommandesEnLigne from '../components/CommandesEnLigne';
+import ChoixStock from '../components/ChoixStock';
+import { listerProduits } from '../services/produitService';
 import { listerLivraisons, creerLivraison, modifierLivraison, changerStatutLivraison, supprimerLivraison } from '../services/livraisonService';
 import { useAuth } from '../context/AuthContext';
 import { urlFichier } from '../utils/fichiers';
@@ -25,7 +27,7 @@ const MOYENS_PAIEMENT = [
   { id: 2, nom: 'Paiement Marchand' },
 ];
 
-const ligneVide = () => ({ designation: '', taille: '', photo: null, image: null });
+const ligneVide = () => ({ designation: '', taille: '', photo: null, image: null, prix: null });
 const vide = () => ({ client_nom: '', client_telephone: '', adresse: '', lignes: [ligneVide()], montant_livraison: '', montant_a_encaisser: '', livreur: '', note: '', date_livraison: aujourdhui(), photo: null });
 
 // Photos de la livraison : un clic ouvre l'image en grand (avec la taille de chaque article)
@@ -64,7 +66,7 @@ export default function Livraisons() {
   }, [jour]);
   useEffect(() => { setChargement(true); charger(); }, [charger]);
 
-  const ouvrirNouvelle = () => { setEdition(null); setF({ ...vide(), date_livraison: jour }); setModal(true); };
+  const ouvrirNouvelle = () => { setEdition(null); setF({ ...vide(), date_livraison: jour }); setChoixStock(false); setModal(true); };
   const ouvrirEdition = (l) => {
     setEdition(l);
     setF({ client_nom: l.client_nom, client_telephone: l.client_telephone || '', adresse: l.adresse || '',
@@ -83,6 +85,27 @@ export default function Livraisons() {
       return { ...cur, lignes: [...garde, ...nouvelles] };
     });
   };
+
+  // Article choisi dans le stock : nom, taille et photo remplis ; son prix s'ajoute au montant à encaisser
+  const [choixStock, setChoixStock] = useState(false);
+  const [produitsStock, setProduitsStock] = useState(null);
+  const ouvrirStock = () => {
+    setChoixStock(true);
+    if (produitsStock === null) listerProduits().then(setProduitsStock).catch(() => setProduitsStock([]));
+  };
+  const ajouterDuStock = (a) => {
+    setF((cur) => {
+      const garde = cur.lignes.filter((l) => l.designation || l.taille || l.photo || l.image); // retire les lignes vides
+      const encaisser = Number(cur.montant_a_encaisser || 0) + Number(a.prix || 0);
+      return { ...cur, lignes: [...garde, { ...ligneVide(), designation: a.nom, taille: a.taille, image: a.image, prix: a.prix }], montant_a_encaisser: String(encaisser) };
+    });
+    toast.success(`${a.nom} (taille ${a.taille}) ajouté.`, { autoClose: 1500 });
+  };
+  const retirerLigne = (i) => setF((cur) => {
+    const l = cur.lignes[i];
+    const encaisser = l.prix ? Math.max(0, Number(cur.montant_a_encaisser || 0) - Number(l.prix)) : cur.montant_a_encaisser;
+    return { ...cur, lignes: cur.lignes.filter((_, k) => k !== i), montant_a_encaisser: l.prix ? String(encaisser) : encaisser };
+  });
 
   const majLigne = (i, patch) => setF((cur) => ({ ...cur, lignes: cur.lignes.map((l, k) => (k === i ? { ...l, ...patch } : l)) }));
 
@@ -216,9 +239,13 @@ export default function Livraisons() {
             <div><label className="etiquette">Adresse / quartier</label><input className="input-champ" placeholder="Ex : Kipé, près de la station" value={f.adresse} onChange={(e) => setF({ ...f, adresse: e.target.value })} /></div>
             <div>
               <label className="etiquette">Articles à livrer (nom, taille et photo facultatifs)</label>
-              <label className="btn-secondary !py-2 text-sm cursor-pointer mb-3 inline-flex items-center gap-2"><FiImage /> Ajouter des photos (plusieurs d'un coup)
-                <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => { ajouterPhotos(e.target.files); e.target.value = ''; }} />
-              </label>
+              <div className="flex flex-wrap gap-2 mb-3">
+                <button type="button" onClick={ouvrirStock} className="btn-primary !py-2 text-sm inline-flex items-center gap-2"><FiBox /> Choisir dans le stock</button>
+                <label className="btn-secondary !py-2 text-sm cursor-pointer inline-flex items-center gap-2"><FiImage /> Ajouter des photos (plusieurs d'un coup)
+                  <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => { ajouterPhotos(e.target.files); e.target.value = ''; }} />
+                </label>
+              </div>
+              {choixStock && <div className="mb-3"><ChoixStock produits={produitsStock} onChoisir={ajouterDuStock} onFermer={() => setChoixStock(false)} /></div>}
               <div className="space-y-3">
                 {f.lignes.map((l, i) => (
                   <div key={i} className="rounded-xl border border-slate-200 p-3">
@@ -231,7 +258,8 @@ export default function Livraisons() {
                       <label className="btn-secondary !py-2 text-xs cursor-pointer"><FiImage /> {l.photo || l.image ? 'Changer la photo' : 'Ajouter une photo'}
                         <input type="file" accept="image/*" className="hidden" onChange={(e) => majLigne(i, { photo: e.target.files[0] || null })} />
                       </label>
-                      {f.lignes.length > 1 && <button type="button" onClick={() => setF({ ...f, lignes: f.lignes.filter((_, k) => k !== i) })} className="ml-auto text-slate-400 hover:text-red-500" title="Retirer cet article"><FiTrash2 size={16} /></button>}
+                      {l.prix != null && <span className="text-xs font-medium text-blue-700 bg-blue-50 rounded-lg px-2 py-1">En stock · {formaterGNF(l.prix)}</span>}
+                      {f.lignes.length > 1 && <button type="button" onClick={() => retirerLigne(i)} className="ml-auto text-slate-400 hover:text-red-500" title="Retirer cet article"><FiTrash2 size={16} /></button>}
                     </div>
                   </div>
                 ))}

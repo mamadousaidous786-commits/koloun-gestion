@@ -21,6 +21,7 @@ const reservationRoutes = require('./routes/reservationRoutes'); // articles ré
 const agentRoutes = require('./routes/agentRoutes'); // agent IA (test, commandes transmises)
 const chatRoutes = require('./routes/chatRoutes'); // discussion avec les clients de Koloun Boutique
 const promotionRoutes = require('./routes/promotionRoutes'); // promotions (Black Friday…)
+const journeeRoutes = require('./routes/journeeRoutes'); // comptabilité : valider la journée
 const statistiqueRoutes = require('./routes/statistiqueRoutes');
 const utilisateurRoutes = require('./routes/utilisateurRoutes');
 const fournisseurRoutes = require('./routes/fournisseurRoutes');
@@ -63,6 +64,7 @@ app.use('/api/reservations', reservationRoutes);
 app.use('/api/agent', agentRoutes);
 app.use('/api/chat', chatRoutes);
 app.use('/api/promotions', promotionRoutes);
+app.use('/api/journees', journeeRoutes);
 app.use('/api/suivi', suiviRoutes); // public : le client suit sa commande sans compte
 app.use('/api/boutique', boutiqueRoutes); // Koloun Boutique : public + espace vendeur (avant la route '/api' des fournisseurs)
 app.use('/api/statistiques', statistiqueRoutes);

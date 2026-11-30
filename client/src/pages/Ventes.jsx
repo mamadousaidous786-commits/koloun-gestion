@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'react-toastify';
-import { FiTrash2, FiPrinter, FiImage, FiShoppingCart, FiPlus } from 'react-icons/fi';
+import { FiTrash2, FiPrinter, FiImage, FiShoppingCart, FiPlus, FiSearch, FiX } from 'react-icons/fi';
 import { FaWhatsapp } from 'react-icons/fa';
 import EnTete from '../components/EnTete';
 import RechercheVentesProduit from '../components/RechercheVentesProduit';
@@ -20,6 +20,17 @@ const MOYENS_PAIEMENT = [
 export default function Ventes() {
   const { estAdmin } = useAuth();
   const [produits, setProduits] = useState([]);
+  const [rechercheProduit, setRechercheProduit] = useState('');
+  // Recherche par nom, catégorie ou taille (sans tenir compte des accents ni des majuscules)
+  const produitsVisibles = useMemo(() => {
+    const norme = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const mots = norme(rechercheProduit).split(/\s+/).filter(Boolean);
+    if (!mots.length) return produits;
+    return produits.filter((p) => {
+      const texte = norme(`${p.nom} ${p.categorie || ''} ${(p.ProduitVariantes || []).flatMap((v) => (v.ProduitTailles || []).map((t) => t.taille)).join(' ')}`);
+      return mots.every((m) => texte.includes(m));
+    });
+  }, [produits, rechercheProduit]);
   const [clients, setClients] = useState([]);
   const [varianteChoisie, setVarianteChoisie] = useState({}); // { produit_id: index de variante }
   const [tailleChoisie, setTailleChoisie] = useState({});     // { produit_id: produit_taille_id }
@@ -154,9 +165,17 @@ export default function Ventes() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Produits disponibles */}
         <div className="lg:col-span-2 card flex flex-col h-[26rem] sm:h-[30rem] lg:h-[36rem]">
-          <h2 className="font-semibold text-slate-900 mb-4 flex-shrink-0">Produits disponibles</h2>
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4 flex-shrink-0">
+            <h2 className="font-semibold text-slate-900">Produits disponibles</h2>
+            <div className="relative w-full sm:w-72">
+              <FiSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input className="input-champ !pl-9 !pr-9" placeholder="Rechercher un produit, une taille…" value={rechercheProduit}
+                onChange={(e) => setRechercheProduit(e.target.value)} aria-label="Rechercher un produit" />
+              {rechercheProduit && <button type="button" onClick={() => setRechercheProduit('')} className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400" aria-label="Effacer"><FiX /></button>}
+            </div>
+          </div>
           <div className="grid grid-cols-2 md:grid-cols-3 gap-3 overflow-y-auto flex-1 min-h-0 pr-1 content-start">
-            {produits.map((p) => {
+            {produitsVisibles.map((p) => {
               const indexVariante = varianteChoisie[p.id] || 0;
               const variante = p.ProduitVariantes?.[indexVariante];
 
@@ -214,7 +233,7 @@ export default function Ventes() {
                 </div>
               );
             })}
-            {produits.length === 0 && <p className="col-span-full text-center text-sm text-slate-400 py-10">Aucun produit.</p>}
+            {produitsVisibles.length === 0 && <p className="col-span-full text-center text-sm text-slate-400 py-10">{rechercheProduit ? `Aucun produit pour « ${rechercheProduit} ».` : 'Aucun produit.'}</p>}
           </div>
         </div>
 

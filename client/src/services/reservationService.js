@@ -8,3 +8,4 @@ export const annulerReservation = (id, motif) => api.put(`/reservations/${id}/an
 // Réservation faite en ligne (Koloun Boutique) : le vendeur confirme → le stock est mis de côté
 export const confirmerReservation = (id) => api.put(`/reservations/${id}/confirmer`).then((r) => r.data);
 export const prolongerReservation = (id, jours) => api.put(`/reservations/${id}/prolonger`, { jours }).then((r) => r.data);
+export const recuReservation = (id) => api.get(`/reservations/${id}/recu`).then((r) => r.data); // lien du reçu de réservation (PDF)
