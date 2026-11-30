@@ -11,6 +11,7 @@ router.get('/', ctrl.lister);
 router.post('/', ctrl.creer);
 router.put('/:id/confirmer', ctrl.confirmer);
 router.put('/:id/prolonger', ctrl.prolonger);   // plus de temps pour venir chercher // réservation faite en ligne → stock mis de côté
+router.put('/:id/prix', ctrl.modifierPrix);   // prix article par article (avant le retrait)
 router.put('/:id/retrait', ctrl.retirer);
 router.put('/:id/annuler', ctrl.annuler);
 router.get('/:id/recu', ctrl.recu);

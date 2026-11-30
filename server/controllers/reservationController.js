@@ -247,6 +247,40 @@ exports.confirmer = async (req, res) => {
   }
 };
 
+// PUT /api/reservations/:id/prix { prix: { <id article>: nouveau prix unitaire } } — prix article par article, avant le retrait
+// Le total suit tout seul ; le reçu de réservation et la discussion avec le client sont mis à jour.
+exports.modifierPrix = async (req, res) => {
+  let t;
+  try {
+    const boutique_id = req.utilisateur.boutique_id;
+    t = await sequelize.transaction();
+    const [resa] = await sequelize.query('SELECT * FROM reservations WHERE id = ? AND boutique_id = ? FOR UPDATE', { ...SELECT, replacements: [req.params.id, boutique_id], transaction: t });
+    if (!resa) throw erreur(404, 'Réservation introuvable.');
+    if (!['a_confirmer', 'en_attente'].includes(resa.statut)) throw erreur(400, 'Les prix ne changent plus : la réservation est déjà retirée ou annulée.');
+    const articles = await sequelize.query('SELECT * FROM reservation_articles WHERE reservation_id = ?', { ...SELECT, replacements: [resa.id], transaction: t });
+    const nouveaux = req.body.prix || {};
+    let total = 0;
+    for (const a of articles) {
+      const v = nouveaux[a.id];
+      const prix = v === undefined || v === '' || v === null ? Number(a.prix) : Math.round(Number(v));
+      if (!(prix >= 0)) throw erreur(400, `Prix invalide pour « ${a.produit_nom} ».`);
+      if (prix !== Number(a.prix)) await sequelize.query('UPDATE reservation_articles SET prix = ? WHERE id = ?', { replacements: [prix, a.id], transaction: t });
+      total += prix * a.quantite;
+    }
+    const ancien = Math.round(Number(resa.total));
+    await sequelize.query('UPDATE reservations SET total = ? WHERE id = ?', { replacements: [total, resa.id], transaction: t });
+    await t.commit();
+    const [maj] = await charger(boutique_id, { id: resa.id });
+    if (resa.compte_client_id && total !== ancien) {
+      require('../utils/chat').messageSysteme(resa.compte_client_id, `💰 Nouveau prix pour votre réservation ${resa.numero} : ${String(ancien).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} → ${String(total).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} GNF à payer au retrait.`).catch(() => {});
+    }
+    res.json(maj);
+  } catch (e) {
+    if (t) await t.rollback().catch(() => {});
+    repondreErreur(res, e);
+  }
+};
+
 // PUT /api/reservations/:id/prolonger { jours } — le client a appelé : on lui laisse plus de temps
 exports.prolonger = async (req, res) => {
   try {

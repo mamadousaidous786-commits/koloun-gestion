@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'react-toastify';
-import { FiBookmark, FiGlobe, FiPlus, FiMinus, FiSearch, FiX, FiCheck, FiPrinter, FiPhone, FiCalendar, FiImage, FiTrash2, FiFileText } from 'react-icons/fi';
+import { FiBookmark, FiGlobe, FiPlus, FiMinus, FiSearch, FiX, FiCheck, FiPrinter, FiPhone, FiCalendar, FiImage, FiTrash2, FiFileText, FiEdit3 } from 'react-icons/fi';
 import { FaWhatsapp } from 'react-icons/fa';
 import EnTete from '../components/EnTete';
 import Modal from '../components/Modal';
@@ -8,7 +8,7 @@ import ChampClient from '../components/ChampClient';
 import { listerProduits } from '../services/produitService';
 import { listerClients } from '../services/clientService';
 import { genererRecu } from '../services/venteService';
-import { listerReservations, creerReservation, retirerReservation, annulerReservation, confirmerReservation, prolongerReservation, recuReservation } from '../services/reservationService';
+import { listerReservations, creerReservation, retirerReservation, annulerReservation, confirmerReservation, prolongerReservation, recuReservation, modifierPrixReservation } from '../services/reservationService';
 import { urlFichier } from '../utils/fichiers';
 import { formaterGNF, formaterDate, lienWhatsApp, lienAppel, aujourdhui } from '../utils/format';
 
@@ -102,6 +102,7 @@ export default function Reservations() {
   const [chargement, setChargement] = useState(true);
   const [creation, setCreation] = useState(false);
   const [retrait, setRetrait] = useState(null);     // réservation à encaisser
+  const [prixResa, setPrixResa] = useState(null);   // réservation dont on change les prix (article par article)
   const [annulation, setAnnulation] = useState(null); // { reservation, motif }
 
   const charger = () => {
@@ -183,12 +184,13 @@ export default function Reservations() {
         </div>
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {liste.map((r) => <CarteReservation key={r.id} r={r} onRetirer={() => setRetrait(r)} onConfirmer={() => confirmer(r)} onProlonger={async (j) => { await prolongerReservation(r.id, j); charger(); }} onAnnuler={() => setAnnulation({ reservation: r, motif: '' })} />)}
+          {liste.map((r) => <CarteReservation key={r.id} r={r} onRetirer={() => setRetrait(r)} onPrix={() => setPrixResa(r)} onConfirmer={() => confirmer(r)} onProlonger={async (j) => { await prolongerReservation(r.id, j); charger(); }} onAnnuler={() => setAnnulation({ reservation: r, motif: '' })} />)}
         </div>
       )}
 
       {creation && <NouvelleReservation onClose={() => setCreation(false)} onCree={(r) => { setCreation(false); setFiltre('en_attente'); setRecherche(''); toast.success(`Réservation ${r.numero} enregistrée : articles mis de côté.`); charger(); }} />}
       {retrait && <Retrait reservation={retrait} onClose={() => setRetrait(null)} onFait={() => { setRetrait(null); charger(); }} />}
+      {prixResa && <ModifierPrix reservation={prixResa} onClose={() => setPrixResa(null)} onFait={() => { setPrixResa(null); charger(); }} />}
 
       {annulation && (
         <Modal titre={`${annulation.reservation.statut === 'a_confirmer' ? 'Refuser' : 'Annuler'} ${annulation.reservation.numero}`} onClose={() => setAnnulation(null)}>
@@ -229,7 +231,7 @@ export default function Reservations() {
   );
 }
 
-function CarteReservation({ r, onRetirer, onConfirmer, onAnnuler, onProlonger }) {
+function CarteReservation({ r, onRetirer, onPrix, onConfirmer, onAnnuler, onProlonger }) {
   const [envoi, setEnvoi] = useState(false);
   const s = STATUTS[r.statut];
   return (
@@ -309,6 +311,7 @@ function CarteReservation({ r, onRetirer, onConfirmer, onAnnuler, onProlonger })
         )}
         {['a_confirmer', 'en_attente'].includes(r.statut) && (
           <div className="flex flex-wrap gap-2">
+            <button onClick={onPrix} className="inline-flex items-center gap-1 text-xs font-medium text-orange-700 bg-orange-50 hover:bg-orange-100 rounded-lg px-2.5 py-1.5"><FiEdit3 size={13} /> Modifier les prix</button>
             <button onClick={() => ouvrirRecuReservation(r.id)} className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg px-2.5 py-1.5"><FiFileText size={13} /> Reçu</button>
             {r.client_telephone && <button onClick={() => envoyerRecuReservationWhatsApp(r)} className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg px-2.5 py-1.5"><FaWhatsapp size={14} /> Reçu par WhatsApp</button>}
             {r.client_telephone && <a href={lienAppel(r.client_telephone)} className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg px-2.5 py-1.5"><FiPhone size={13} /> Appeler</a>}
@@ -505,6 +508,58 @@ function NouvelleReservation({ onClose, onCree }) {
 }
 
 // ---------- Retrait : le client est là, il paie, la vente et le reçu sont enregistrés ----------
+// Modifier les prix d'une réservation, article par article (le total suit tout seul)
+function ModifierPrix({ reservation: r, onClose, onFait }) {
+  const [prix, setPrix] = useState(() => Object.fromEntries(r.articles.map((a) => [a.id, String(a.prix)])));
+  const [envoi, setEnvoi] = useState(false);
+  const total = r.articles.reduce((s, a) => s + (Number(prix[a.id]) || 0) * a.quantite, 0);
+
+  const enregistrer = async () => {
+    if (r.articles.some((a) => prix[a.id] === '' || Number(prix[a.id]) < 0)) return toast.error('Indiquez un prix pour chaque article.');
+    setEnvoi(true);
+    try {
+      await modifierPrixReservation(r.id, prix);
+      toast.success(`Prix mis à jour : ${formaterGNF(total)} à payer au retrait.`);
+      onFait();
+    } catch (e) { toast.error(e.response?.data?.message || "Les prix n'ont pas pu être changés."); setEnvoi(false); }
+  };
+
+  return (
+    <Modal titre={`Prix de ${r.numero}`} onClose={onClose}>
+      <div className="space-y-4">
+        <p className="text-sm text-slate-600">Changez le prix de chaque article. Le reçu de réservation est mis à jour{r.source === 'boutique' ? ' et le client est prévenu dans la discussion' : ''}.</p>
+        <ul className="space-y-3">
+          {r.articles.map((a) => (
+            <li key={a.id} className="flex items-center gap-3">
+              <img src={urlFichier(a.image)} alt="" className="w-11 h-11 rounded-lg object-cover bg-slate-100 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-slate-900 truncate">{a.produit_nom}</p>
+                <p className="text-xs text-slate-500">Taille {a.taille} · Qté {a.quantite} · prix normal {formaterGNF(a.prix_normal)}</p>
+              </div>
+              <label className="w-32 shrink-0">
+                <span className="sr-only">Prix unitaire de {a.produit_nom}</span>
+                <input type="number" min="0" step="500" inputMode="numeric" className="input-champ !py-2 text-right" value={prix[a.id]}
+                  onChange={(e) => setPrix({ ...prix, [a.id]: e.target.value })} />
+              </label>
+            </li>
+          ))}
+        </ul>
+        <div className="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3">
+          <span className="text-sm text-slate-600">Nouveau total à payer au retrait</span>
+          <span className="text-right">
+            {total !== Number(r.total) && <span className="block text-xs text-slate-400 line-through">{formaterGNF(r.total)}</span>}
+            <span className="text-xl font-bold text-slate-900 whitespace-nowrap">{formaterGNF(total)}</span>
+          </span>
+        </div>
+        <div className="flex justify-end gap-2">
+          <button onClick={onClose} className="btn-secondary">Annuler</button>
+          <button onClick={enregistrer} disabled={envoi} className="btn-primary !bg-none !bg-orange-500 hover:!bg-orange-600">{envoi ? 'Enregistrement…' : 'Enregistrer les prix'}</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 function Retrait({ reservation: r, onClose, onFait }) {
   const [moyen, setMoyen] = useState(3);
   const [prix, setPrix] = useState(() => Object.fromEntries(r.articles.map((a) => [a.id, a.prix])));
