@@ -20,13 +20,13 @@ async function avecArticles(dettes) {
   const liste = Array.isArray(dettes) ? dettes : [dettes];
   const ids = liste.map((d) => d.id).filter(Boolean);
   if (!ids.length) return dettes;
-  const articles = await sequelize.query(`SELECT id, dette_id, produit_taille_id, produit_nom, taille, image, quantite, prix_normal, prix FROM dette_articles WHERE dette_id IN (${ids.map(Number).join(',')}) ORDER BY id`, SELECT).catch(() => []);
+  const articles = await sequelize.query(`SELECT id, dette_id, produit_taille_id, produit_nom, taille, image, quantite, prix_normal, prix, ajoute_le FROM dette_articles WHERE dette_id IN (${ids.map(Number).join(',')}) ORDER BY id`, SELECT).catch(() => []);
   const resultat = liste.map((d) => ({ ...d, articles: articles.filter((a) => a.dette_id === d.id).map((a) => ({ ...a, prix: Math.round(Number(a.prix)), prix_normal: a.prix_normal == null ? null : Math.round(Number(a.prix_normal)) })) }));
   return Array.isArray(dettes) ? resultat : resultat[0];
 }
 
 // Vérifie le stock, le retire et enregistre les articles de la dette (dans la transaction)
-async function enregistrerArticles(dette, demandes, boutique_id, transaction) {
+async function enregistrerArticles(dette, demandes, boutique_id, transaction, { ajout = false } = {}) {
   const tailles = await ProduitTaille.findAll({
     where: { id: [...new Set(demandes.map((a) => a.produit_taille_id))] },
     include: [{ model: ProduitVariante, attributes: ['id', 'image'], include: [{ model: Produit, attributes: ['id', 'nom', 'prix_normal', 'boutique_id'] }] }],
@@ -54,7 +54,7 @@ async function enregistrerArticles(dette, demandes, boutique_id, transaction) {
   for (const a of demandes) {
     const t = parId.get(a.produit_taille_id);
     const normal = Math.round(Number(t.ProduitVariante.Produit.prix_normal));
-    await sequelize.query('INSERT INTO dette_articles (dette_id, produit_taille_id, produit_nom, taille, image, quantite, prix_normal, prix, stock_retire) VALUES (?,?,?,?,?,?,?,?,1)',
+    await sequelize.query(`INSERT INTO dette_articles (dette_id, produit_taille_id, produit_nom, taille, image, quantite, prix_normal, prix, stock_retire${ajout ? ', ajoute_le' : ''}) VALUES (?,?,?,?,?,?,?,?,1${ajout ? ', NOW()' : ''})`,
       { replacements: [dette.id, t.id, t.ProduitVariante.Produit.nom, t.taille, t.ProduitVariante.image, a.quantite, normal, a.prix ?? normal], transaction });
   }
 }
@@ -152,6 +152,87 @@ exports.modifier = async (req, res) => {
     await dette.update(champs);
     res.json(avecSoldeDette(await charger(dette.id, boutique_id)));
   } catch (error) {
+    res.status(500).json({ message: 'Erreur serveur.', erreur: error.message });
+  }
+};
+
+// PUT /api/dettes/:id/contenu — modifier ce que doit la personne :
+// { montant_depart, articles: [{ id, quantite, prix }] (absents = retirés, remis en stock),
+//   ajouts_stock: [{ produit_taille_id, quantite, prix }] (retirés du stock), ajouts_montant: [{ montant, motif }],
+//   personne_nom, telephone, date_echeance, observation }
+// Le montant de la dette = montant de départ (sans article) + somme des articles.
+exports.modifierContenu = async (req, res) => {
+  let t;
+  try {
+    const boutique_id = req.utilisateur.boutique_id;
+    t = await sequelize.transaction();
+    const dette = await Dette.findOne({ where: { id: req.params.id, boutique_id }, include: INCLUS, transaction: t, lock: t.LOCK.UPDATE });
+    if (!dette) throw erreur(404, 'Dette introuvable.');
+    const anciens = await sequelize.query('SELECT * FROM dette_articles WHERE dette_id = ?', { ...SELECT, replacements: [dette.id], transaction: t });
+    const sommeAnciens = anciens.reduce((s, a) => s + Number(a.prix) * a.quantite, 0);
+    const prix = (v, defaut) => {
+      if (v === undefined || v === null || v === '') return defaut;
+      const n = Math.round(Number(v));
+      if (!(n >= 0)) throw erreur(400, 'Un des prix est invalide.');
+      return n;
+    };
+
+    const depart = req.body.montant_depart === undefined ? Math.max(0, Number(dette.montant_initial) - sommeAnciens) : prix(req.body.montant_depart, 0);
+
+    // Articles déjà dans la dette : retirés, quantité ou prix changés
+    const gardes = new Map((Array.isArray(req.body.articles) ? req.body.articles : anciens).map((a) => [Number(a.id), a]));
+    for (const a of anciens) {
+      const g = gardes.get(a.id);
+      const remettre = (qte) => (a.produit_taille_id && Number(a.stock_retire) === 1 && qte > 0
+        ? ProduitTaille.increment('quantite', { by: qte, where: { id: a.produit_taille_id }, transaction: t }) : null);
+      if (!g) { // retiré de la dette → remis en stock
+        await remettre(a.quantite);
+        await sequelize.query('DELETE FROM dette_articles WHERE id = ?', { replacements: [a.id], transaction: t });
+        continue;
+      }
+      const quantite = Math.min(50, Math.max(1, Math.floor(Number(g.quantite) || a.quantite)));
+      const delta = quantite - a.quantite;
+      if (delta < 0) await remettre(-delta);
+      if (delta > 0 && a.produit_taille_id && Number(a.stock_retire) === 1) {
+        const taille = await ProduitTaille.findByPk(a.produit_taille_id, { transaction: t, lock: t.LOCK.UPDATE });
+        if (!taille || taille.quantite < delta) throw erreur(409, `Stock insuffisant pour ajouter ${delta} « ${a.produit_nom} » taille ${a.taille} : ${Math.max(0, taille?.quantite || 0)} disponible(s).`);
+        await taille.decrement('quantite', { by: delta, transaction: t });
+      }
+      await sequelize.query('UPDATE dette_articles SET quantite = ?, prix = ? WHERE id = ?', { replacements: [quantite, prix(g.prix, Number(a.prix)), a.id], transaction: t });
+    }
+
+    // Nouveaux articles pris à crédit (choisis dans le stock)
+    const ajoutsStock = (Array.isArray(req.body.ajouts_stock) ? req.body.ajouts_stock : [])
+      .map((a) => ({ produit_taille_id: Number(a.produit_taille_id), quantite: Math.min(20, Math.max(1, Math.floor(Number(a.quantite) || 1))), prix: a.prix === '' || a.prix == null ? null : prix(a.prix, 0) }))
+      .filter((a) => a.produit_taille_id);
+    if (ajoutsStock.some((a) => a.prix === null)) throw erreur(400, 'Indiquez le prix de chaque article ajouté.');
+    if (ajoutsStock.length) await enregistrerArticles(dette, ajoutsStock, boutique_id, t, { ajout: true });
+
+    // Montants ajoutés sans article (ex. : argent prêté, autre achat)
+    for (const m of (Array.isArray(req.body.ajouts_montant) ? req.body.ajouts_montant : [])) {
+      const montant = prix(m.montant, 0);
+      if (!(montant > 0)) continue;
+      await sequelize.query("INSERT INTO dette_articles (dette_id, produit_taille_id, produit_nom, taille, image, quantite, prix_normal, prix, stock_retire, ajoute_le) VALUES (?, NULL, ?, NULL, NULL, 1, NULL, ?, 0, NOW())",
+        { replacements: [dette.id, String(m.motif || '').trim().slice(0, 200) || 'Ajout à la dette', montant], transaction: t });
+    }
+
+    const [{ somme }] = await sequelize.query('SELECT COALESCE(SUM(prix * quantite), 0) AS somme FROM dette_articles WHERE dette_id = ?', { ...SELECT, replacements: [dette.id], transaction: t });
+    const montant = Math.round(depart + Number(somme));
+    if (!(montant > 0)) throw erreur(400, 'La dette ne peut pas être à 0. Pour tout effacer, supprimez la dette.');
+    const paye = (dette.paiements || []).reduce((s, p) => s + Number(p.montant), 0);
+    if (montant < paye) throw erreur(400, `La personne a déjà versé ${paye.toLocaleString('fr-FR')} GNF : la dette ne peut pas être plus petite.`);
+
+    const champs = { montant_initial: montant };
+    ['personne_nom', 'telephone', 'date_echeance', 'observation', 'motif'].forEach((k) => {
+      if (req.body[k] !== undefined) champs[k] = req.body[k] === '' ? null : String(req.body[k]).slice(0, 255);
+    });
+    if (champs.personne_nom === null) delete champs.personne_nom;
+    await dette.update(champs, { transaction: t });
+    await t.commit(); t = null;
+    res.json(await avecArticles(avecSoldeDette(await charger(dette.id, boutique_id))));
+  } catch (error) {
+    if (t) await t.rollback().catch(() => {});
+    if (error.code && error.code < 500) return res.status(error.code).json({ message: error.message });
     res.status(500).json({ message: 'Erreur serveur.', erreur: error.message });
   }
 };

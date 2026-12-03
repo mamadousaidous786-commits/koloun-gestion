@@ -8,6 +8,7 @@ router.use(verifierToken, autoriserRoles('admin'));
 router.get('/', ctrl.lister);
 router.post('/', ctrl.creer);
 router.put('/:id', ctrl.modifier);
+router.put('/:id/contenu', ctrl.modifierContenu); // ajouter / retirer des articles ou un montant sur une dette existante
 router.post('/:id/paiements', ctrl.ajouterPaiement);
 router.delete('/:id/paiements/:paiementId', ctrl.supprimerPaiement);
 router.delete('/:id', ctrl.supprimer);

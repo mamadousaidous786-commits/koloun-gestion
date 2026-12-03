@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { toast } from 'react-toastify';
-import { FiPlus, FiSearch, FiCreditCard, FiTrash2, FiUsers, FiAlertTriangle, FiChevronDown, FiChevronUp, FiBox, FiMinus } from 'react-icons/fi';
+import { FiPlus, FiSearch, FiCreditCard, FiTrash2, FiUsers, FiAlertTriangle, FiChevronDown, FiChevronUp, FiBox, FiMinus, FiEdit3, FiX } from 'react-icons/fi';
 import EnTete from '../components/EnTete';
 import Modal from '../components/Modal';
 import Stat from '../components/Stat';
@@ -9,7 +9,7 @@ import BoutonsContact from '../components/BoutonsContact';
 import ChoixStock from '../components/ChoixStock';
 import { listerProduits } from '../services/produitService';
 import { urlFichier } from '../utils/fichiers';
-import { listerDettes, creerDette, ajouterPaiementDette, supprimerPaiementDette, supprimerDette } from '../services/detteService';
+import { listerDettes, creerDette, ajouterPaiementDette, supprimerPaiementDette, supprimerDette, modifierContenuDette } from '../services/detteService';
 import { listerClients } from '../services/clientService';
 import { formaterGNF, formaterDate, aujourdhui } from '../utils/format';
 
@@ -29,6 +29,7 @@ export default function Dettes() {
   const [modalNouvelle, setModalNouvelle] = useState(false);
   const [formulaire, setFormulaire] = useState(formulaireVide());
   const [paiement, setPaiement] = useState(null);
+  const [edition, setEdition] = useState(null); // dette à modifier (ajouter / retirer des articles ou un montant)
   const [ouvertes, setOuvertes] = useState({});
   const [choixStock, setChoixStock] = useState(false);
   const [produitsStock, setProduitsStock] = useState(null);
@@ -162,7 +163,8 @@ export default function Dettes() {
                       {d.articles.map((a) => (
                         <span key={a.id} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-50 ring-1 ring-slate-200 pr-2 text-xs text-slate-700">
                           {a.image ? <img src={urlFichier(a.image, 100)} alt="" className="w-7 h-7 rounded-l-lg object-cover" /> : <span className="w-7 h-7" />}
-                          {a.produit_nom} · T.{a.taille}{a.quantite > 1 ? ` ×${a.quantite}` : ''} · {formaterGNF(a.prix)}
+                          {a.produit_nom}{a.taille ? ` · T.${a.taille}` : ''}{a.quantite > 1 ? ` ×${a.quantite}` : ''} · {formaterGNF(a.prix * a.quantite)}
+                          {a.ajoute_le && <span className="text-blue-600">· ajouté le {formaterDate(a.ajoute_le)}</span>}
                         </span>
                       ))}
                     </div>
@@ -183,6 +185,7 @@ export default function Dettes() {
 
               <div className="flex flex-wrap items-center gap-2 mt-3">
                 {!d.soldee && <button onClick={() => setPaiement({ dette: d, montant: d.reste, note: '' })} className="btn-primary !py-2 text-xs">Encaisser un versement</button>}
+                <button onClick={() => setEdition(d)} className="btn-secondary !py-2 text-xs"><FiEdit3 /> Modifier / ajouter</button>
                 <BoutonsContact telephone={d.telephone}
                   message={`Bonjour ${d.personne_nom}, un petit rappel de la boutique Koloun Luxure : il reste ${formaterGNF(d.reste)} à régler${d.motif ? ` (${d.motif})` : ''}. Merci !`} />
                 <button onClick={() => supprimer(d)} className="ml-auto p-2 text-slate-400 hover:text-red-600" title="Supprimer"><FiTrash2 size={15} /></button>
@@ -290,6 +293,8 @@ export default function Dettes() {
         </Modal>
       )}
 
+      {edition && <ModifierDette dette={edition} onClose={() => setEdition(null)} onFait={() => { setEdition(null); charger(); }} />}
+
       {paiement && (
         <Modal titre={`Versement — ${paiement.dette.personne_nom}`} onClose={() => setPaiement(null)}>
           <form onSubmit={encaisser} className="space-y-4">
@@ -310,5 +315,168 @@ export default function Dettes() {
         </Modal>
       )}
     </div>
+  );
+}
+
+// Modifier une dette : la personne reprend des articles (stock) ou un montant, ou rend un article ; prix et infos modifiables.
+function ModifierDette({ dette: d, onClose, onFait }) {
+  const sommeArticles = (d.articles || []).reduce((s, a) => s + a.prix * a.quantite, 0);
+  const [depart, setDepart] = useState(String(Math.max(0, Math.round(Number(d.montant_initial) - sommeArticles))));
+  const [lignes, setLignes] = useState(() => (d.articles || []).map((a) => ({ ...a, prix: String(a.prix) })));
+  const [ajouts, setAjouts] = useState([]);         // articles du stock ajoutés
+  const [montants, setMontants] = useState([]);     // montants ajoutés sans article
+  const [infos, setInfos] = useState({ personne_nom: d.personne_nom || '', telephone: d.telephone || '', date_echeance: d.date_echeance ? String(d.date_echeance).slice(0, 10) : '', observation: d.observation || '' });
+  const [choix, setChoix] = useState(false);
+  const [produits, setProduits] = useState(null);
+  const [envoi, setEnvoi] = useState(false);
+
+  const total = (Number(depart) || 0)
+    + lignes.reduce((s, a) => s + (Number(a.prix) || 0) * a.quantite, 0)
+    + ajouts.reduce((s, a) => s + (Number(a.prix) || 0) * a.quantite, 0)
+    + montants.reduce((s, m) => s + (Number(m.montant) || 0), 0);
+  const paye = Number(d.total_paye) || 0;
+
+  const ouvrirStock = () => { setChoix(true); if (produits === null) listerProduits().then(setProduits).catch(() => setProduits([])); };
+  const ajouterStock = (a) => setAjouts((ls) => {
+    const deja = ls.find((x) => x.produit_taille_id === a.produit_taille_id);
+    if (deja) {
+      if (deja.quantite >= a.stock) { toast.warn(`Plus que ${a.stock} en stock.`); return ls; }
+      return ls.map((x) => (x === deja ? { ...x, quantite: x.quantite + 1 } : x));
+    }
+    return [...ls, { ...a, prix: String(a.prix), quantite: 1 }];
+  });
+
+  const enregistrer = async () => {
+    if ([...lignes, ...ajouts].some((a) => a.prix === '' || Number(a.prix) < 0)) return toast.error('Indiquez le prix de chaque article.');
+    if (montants.some((m) => !(Number(m.montant) > 0))) return toast.error('Indiquez le montant ajouté, ou retirez la ligne.');
+    if (!(total > 0)) return toast.error('La dette ne peut pas être à 0. Pour tout effacer, supprimez la dette.');
+    if (total < paye) return toast.error(`La personne a déjà versé ${formaterGNF(paye)} : la dette ne peut pas être plus petite.`);
+    setEnvoi(true);
+    try {
+      await modifierContenuDette(d.id, {
+        ...infos,
+        montant_depart: Number(depart) || 0,
+        articles: lignes.map((a) => ({ id: a.id, quantite: a.quantite, prix: Number(a.prix) })),
+        ajouts_stock: ajouts.map((a) => ({ produit_taille_id: a.produit_taille_id, quantite: a.quantite, prix: Number(a.prix) })),
+        ajouts_montant: montants.map((m) => ({ montant: Number(m.montant), motif: m.motif })),
+      });
+      toast.success(`Dette de ${infos.personne_nom} mise à jour : ${formaterGNF(total - paye)} à payer.`);
+      onFait();
+    } catch (e) { toast.error(e.response?.data?.message || "La dette n'a pas pu être modifiée."); setEnvoi(false); }
+  };
+
+  const Quantite = ({ a, onMoins, onPlus }) => (
+    <div className="flex items-center rounded-lg ring-1 ring-slate-200 bg-white">
+      <button type="button" className="p-2 text-slate-500" onClick={onMoins} aria-label="Moins">{a.quantite === 1 ? <FiTrash2 size={13} /> : <FiMinus size={13} />}</button>
+      <span className="w-6 text-center text-sm">{a.quantite}</span>
+      <button type="button" className="p-2 text-slate-500" onClick={onPlus} aria-label="Plus"><FiPlus size={13} /></button>
+    </div>
+  );
+  const Photo = ({ src }) => (src ? <img src={urlFichier(src, 150)} alt="" className="w-10 h-10 rounded-lg object-cover bg-slate-100 shrink-0" /> : <span className="w-10 h-10 rounded-lg bg-slate-100 shrink-0" />);
+
+  return (
+    <Modal titre={`Dette de ${d.personne_nom}`} onClose={onClose} large>
+      <div className="space-y-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="etiquette">Nom</label>
+            <input className="input-champ" value={infos.personne_nom} onChange={(e) => setInfos({ ...infos, personne_nom: e.target.value })} />
+          </div>
+          <div>
+            <label className="etiquette">Téléphone</label>
+            <input className="input-champ" inputMode="tel" value={infos.telephone} onChange={(e) => setInfos({ ...infos, telephone: e.target.value })} />
+          </div>
+        </div>
+
+        <div>
+          <p className="etiquette">Ce qu'elle doit déjà</p>
+          <ul className="space-y-2">
+            <li className="flex flex-wrap items-center gap-3 rounded-xl bg-slate-50 p-2.5">
+              <div className="flex-1 min-w-[10rem]">
+                <p className="text-sm font-medium text-slate-900">Montant sans article</p>
+                <p className="text-xs text-slate-500">{d.motif || 'Dette de départ'} · depuis le {formaterDate(d.date_dette)}</p>
+              </div>
+              <input type="number" min="0" step="500" inputMode="numeric" className="input-champ !py-2 !w-36 text-right" value={depart} onChange={(e) => setDepart(e.target.value)} aria-label="Montant sans article" />
+            </li>
+            {lignes.map((a) => (
+              <li key={a.id} className="flex flex-wrap items-center gap-3 rounded-xl bg-slate-50 p-2.5">
+                <Photo src={a.image} />
+                <div className="flex-1 min-w-[8rem]">
+                  <p className="text-sm font-medium text-slate-900 truncate">{a.produit_nom}</p>
+                  <p className="text-xs text-slate-500">{a.taille ? `Taille ${a.taille}` : 'Montant ajouté'}{a.ajoute_le ? ` · ajouté le ${formaterDate(a.ajoute_le)}` : ''}</p>
+                </div>
+                {a.produit_taille_id && <Quantite a={a}
+                  onMoins={() => (a.quantite > 1 ? setLignes(lignes.map((x) => (x.id === a.id ? { ...x, quantite: x.quantite - 1 } : x))) : setLignes(lignes.filter((x) => x.id !== a.id)))}
+                  onPlus={() => setLignes(lignes.map((x) => (x.id === a.id ? { ...x, quantite: x.quantite + 1 } : x)))} />}
+                <input type="number" min="0" step="500" inputMode="numeric" className="input-champ !py-2 !w-32 text-right" value={a.prix}
+                  onChange={(e) => setLignes(lignes.map((x) => (x.id === a.id ? { ...x, prix: e.target.value } : x)))} aria-label={`Prix de ${a.produit_nom}`} />
+                <button type="button" onClick={() => setLignes(lignes.filter((x) => x.id !== a.id))} className="p-1.5 text-slate-400 hover:text-red-600" title={a.produit_taille_id ? 'Article rendu : remis en stock' : 'Retirer ce montant'} aria-label={`Retirer ${a.produit_nom}`}><FiX size={16} /></button>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <p className="etiquette !mb-0">Ajouter à sa dette</p>
+            <div className="flex gap-2">
+              <button type="button" onClick={ouvrirStock} className="btn-secondary !py-1.5 text-sm"><FiBox /> Article du stock</button>
+              <button type="button" onClick={() => setMontants([...montants, { cle: Date.now(), montant: '', motif: '' }])} className="btn-secondary !py-1.5 text-sm"><FiPlus /> Montant</button>
+            </div>
+          </div>
+          {choix && <div className="mb-3"><ChoixStock produits={produits} onChoisir={ajouterStock} onFermer={() => setChoix(false)} /></div>}
+          {!ajouts.length && !montants.length && <p className="text-sm text-slate-500 bg-slate-50 rounded-xl px-3 py-3">Elle reprend quelque chose à crédit ? Choisissez un article du stock ou ajoutez un montant.</p>}
+          <ul className="space-y-2">
+            {ajouts.map((a) => (
+              <li key={a.produit_taille_id} className="flex flex-wrap items-center gap-3 rounded-xl bg-blue-50 ring-1 ring-blue-200 p-2.5">
+                <Photo src={a.image} />
+                <div className="flex-1 min-w-[8rem]">
+                  <p className="text-sm font-medium text-slate-900 truncate">{a.nom}</p>
+                  <p className="text-xs text-slate-500">Taille {a.taille} · nouveau</p>
+                </div>
+                <Quantite a={a}
+                  onMoins={() => (a.quantite > 1 ? setAjouts(ajouts.map((x) => (x === a ? { ...x, quantite: x.quantite - 1 } : x))) : setAjouts(ajouts.filter((x) => x !== a)))}
+                  onPlus={() => (a.quantite < a.stock ? setAjouts(ajouts.map((x) => (x === a ? { ...x, quantite: x.quantite + 1 } : x))) : toast.warn(`Plus que ${a.stock} en stock.`))} />
+                <input type="number" min="0" step="500" inputMode="numeric" className="input-champ !py-2 !w-32 text-right" value={a.prix}
+                  onChange={(e) => setAjouts(ajouts.map((x) => (x === a ? { ...x, prix: e.target.value } : x)))} aria-label={`Prix de ${a.nom}`} />
+                <button type="button" onClick={() => setAjouts(ajouts.filter((x) => x !== a))} className="p-1.5 text-slate-400 hover:text-red-600" aria-label={`Retirer ${a.nom}`}><FiX size={16} /></button>
+              </li>
+            ))}
+            {montants.map((m) => (
+              <li key={m.cle} className="flex flex-wrap items-center gap-3 rounded-xl bg-blue-50 ring-1 ring-blue-200 p-2.5">
+                <input autoFocus className="input-champ !py-2 flex-1 min-w-[10rem]" placeholder="Motif (ex. : argent prêté)" value={m.motif}
+                  onChange={(e) => setMontants(montants.map((x) => (x === m ? { ...x, motif: e.target.value } : x)))} aria-label="Motif du montant ajouté" />
+                <input type="number" min="1" step="500" inputMode="numeric" className="input-champ !py-2 !w-36 text-right" placeholder="Montant" value={m.montant}
+                  onChange={(e) => setMontants(montants.map((x) => (x === m ? { ...x, montant: e.target.value } : x)))} aria-label="Montant ajouté" />
+                <button type="button" onClick={() => setMontants(montants.filter((x) => x !== m))} className="p-1.5 text-slate-400 hover:text-red-600" aria-label="Retirer ce montant"><FiX size={16} /></button>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="etiquette">Échéance (facultatif)</label>
+            <input type="date" className="input-champ" value={infos.date_echeance} onChange={(e) => setInfos({ ...infos, date_echeance: e.target.value })} />
+          </div>
+          <div>
+            <label className="etiquette">Observation (facultatif)</label>
+            <input className="input-champ" value={infos.observation} onChange={(e) => setInfos({ ...infos, observation: e.target.value })} />
+          </div>
+        </div>
+
+        <div className="sticky bottom-0 -mx-5 -mb-5 px-5 py-3 bg-white border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-sm">
+            <p className="text-slate-500">Total {formaterGNF(total)}{paye > 0 ? ` · déjà versé ${formaterGNF(paye)}` : ''}</p>
+            <p className="text-lg font-bold text-red-600 whitespace-nowrap">Reste {formaterGNF(Math.max(0, total - paye))}
+              {total !== Number(d.montant_initial) && <span className="ml-2 text-xs font-normal text-slate-400 line-through">{formaterGNF(d.reste)}</span>}</p>
+          </div>
+          <div className="flex gap-2">
+            <button type="button" onClick={onClose} className="btn-secondary">Annuler</button>
+            <button type="button" onClick={enregistrer} disabled={envoi} className="btn-primary">{envoi ? 'Enregistrement…' : 'Enregistrer'}</button>
+          </div>
+        </div>
+      </div>
+    </Modal>
   );
 }

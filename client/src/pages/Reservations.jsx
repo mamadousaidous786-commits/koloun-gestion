@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'react-toastify';
-import { FiBookmark, FiGlobe, FiPlus, FiMinus, FiSearch, FiX, FiCheck, FiPrinter, FiPhone, FiCalendar, FiImage, FiTrash2, FiFileText, FiEdit3 } from 'react-icons/fi';
+import { FiBookmark, FiGlobe, FiPlus, FiMinus, FiSearch, FiX, FiCheck, FiPrinter, FiPhone, FiCalendar, FiImage, FiTrash2, FiFileText, FiEdit3, FiBox } from 'react-icons/fi';
 import { FaWhatsapp } from 'react-icons/fa';
 import EnTete from '../components/EnTete';
 import Modal from '../components/Modal';
@@ -8,7 +8,8 @@ import ChampClient from '../components/ChampClient';
 import { listerProduits } from '../services/produitService';
 import { listerClients } from '../services/clientService';
 import { genererRecu } from '../services/venteService';
-import { listerReservations, creerReservation, retirerReservation, annulerReservation, confirmerReservation, prolongerReservation, recuReservation, modifierPrixReservation } from '../services/reservationService';
+import { listerReservations, creerReservation, retirerReservation, annulerReservation, confirmerReservation, prolongerReservation, recuReservation, modifierReservation } from '../services/reservationService';
+import ChoixStock from '../components/ChoixStock';
 import { urlFichier } from '../utils/fichiers';
 import { formaterGNF, formaterDate, lienWhatsApp, lienAppel, aujourdhui } from '../utils/format';
 
@@ -102,7 +103,7 @@ export default function Reservations() {
   const [chargement, setChargement] = useState(true);
   const [creation, setCreation] = useState(false);
   const [retrait, setRetrait] = useState(null);     // réservation à encaisser
-  const [prixResa, setPrixResa] = useState(null);   // réservation dont on change les prix (article par article)
+  const [prixResa, setPrixResa] = useState(null);   // réservation à modifier (articles, quantités, prix, client)
   const [annulation, setAnnulation] = useState(null); // { reservation, motif }
 
   const charger = () => {
@@ -190,7 +191,7 @@ export default function Reservations() {
 
       {creation && <NouvelleReservation onClose={() => setCreation(false)} onCree={(r) => { setCreation(false); setFiltre('en_attente'); setRecherche(''); toast.success(`Réservation ${r.numero} enregistrée : articles mis de côté.`); charger(); }} />}
       {retrait && <Retrait reservation={retrait} onClose={() => setRetrait(null)} onFait={() => { setRetrait(null); charger(); }} />}
-      {prixResa && <ModifierPrix reservation={prixResa} onClose={() => setPrixResa(null)} onFait={() => { setPrixResa(null); charger(); }} />}
+      {prixResa && <ModifierReservation reservation={prixResa} onClose={() => setPrixResa(null)} onFait={() => { setPrixResa(null); charger(); }} />}
 
       {annulation && (
         <Modal titre={`${annulation.reservation.statut === 'a_confirmer' ? 'Refuser' : 'Annuler'} ${annulation.reservation.numero}`} onClose={() => setAnnulation(null)}>
@@ -311,7 +312,7 @@ function CarteReservation({ r, onRetirer, onPrix, onConfirmer, onAnnuler, onProl
         )}
         {['a_confirmer', 'en_attente'].includes(r.statut) && (
           <div className="flex flex-wrap gap-2">
-            <button onClick={onPrix} className="inline-flex items-center gap-1 text-xs font-medium text-orange-700 bg-orange-50 hover:bg-orange-100 rounded-lg px-2.5 py-1.5"><FiEdit3 size={13} /> Modifier les prix</button>
+            <button onClick={onPrix} className="inline-flex items-center gap-1 text-xs font-medium text-orange-700 bg-orange-50 hover:bg-orange-100 rounded-lg px-2.5 py-1.5"><FiEdit3 size={13} /> Modifier</button>
             <button onClick={() => ouvrirRecuReservation(r.id)} className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg px-2.5 py-1.5"><FiFileText size={13} /> Reçu</button>
             {r.client_telephone && <button onClick={() => envoyerRecuReservationWhatsApp(r)} className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg px-2.5 py-1.5"><FaWhatsapp size={14} /> Reçu par WhatsApp</button>}
             {r.client_telephone && <a href={lienAppel(r.client_telephone)} className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg px-2.5 py-1.5"><FiPhone size={13} /> Appeler</a>}
@@ -507,59 +508,126 @@ function NouvelleReservation({ onClose, onCree }) {
   );
 }
 
-// ---------- Retrait : le client est là, il paie, la vente et le reçu sont enregistrés ----------
-// Modifier les prix d'une réservation, article par article (le total suit tout seul)
-function ModifierPrix({ reservation: r, onClose, onFait }) {
-  const [prix, setPrix] = useState(() => Object.fromEntries(r.articles.map((a) => [a.id, String(a.prix)])));
+// Modifier une réservation pas encore retirée : ajouter ou enlever des articles, quantités, prix, client.
+// Si elle est déjà mise de côté, le stock suit (articles enlevés remis en vente, articles ajoutés retirés du stock).
+function ModifierReservation({ reservation: r, onClose, onFait }) {
+  const [lignes, setLignes] = useState(() => r.articles.map((a) => ({
+    cle: `a${a.id}`, id: a.id, produit_taille_id: a.produit_taille_id, nom: a.produit_nom, taille: a.taille, image: a.image,
+    prix_normal: a.prix_normal, prix: String(a.prix), quantite: a.quantite,
+  })));
+  const [infos, setInfos] = useState({ client_nom: r.client_nom || '', client_telephone: r.client_telephone || '', date_retrait_prevue: r.date_retrait_prevue ? String(r.date_retrait_prevue).slice(0, 10) : '', note: r.note || '' });
+  const [choix, setChoix] = useState(false);
+  const [produits, setProduits] = useState(null);
   const [envoi, setEnvoi] = useState(false);
-  const total = r.articles.reduce((s, a) => s + (Number(prix[a.id]) || 0) * a.quantite, 0);
+  const total = lignes.reduce((s, l) => s + (Number(l.prix) || 0) * l.quantite, 0);
+  const miseDeCote = r.statut === 'en_attente';
+
+  const ouvrirStock = () => { setChoix(true); if (produits === null) listerProduits().then(setProduits).catch(() => setProduits([])); };
+  const ajouter = (a) => {
+    setLignes((ls) => {
+      const deja = ls.find((l) => !l.id && l.produit_taille_id === a.produit_taille_id);
+      if (deja) return ls.map((l) => (l === deja ? { ...l, quantite: l.quantite + 1 } : l));
+      return [...ls, { cle: `n${a.produit_taille_id}`, produit_taille_id: a.produit_taille_id, nom: a.nom, taille: a.taille, image: a.image, prix_normal: a.prix, prix: String(a.prix), quantite: 1, nouveau: true }];
+    });
+    toast.success(`${a.nom} · taille ${a.taille} ajouté`, { autoClose: 1200 });
+  };
+  const maj = (cle, patch) => setLignes((ls) => ls.map((l) => (l.cle === cle ? { ...l, ...patch } : l)));
+  const enlever = (cle) => setLignes((ls) => ls.filter((l) => l.cle !== cle));
 
   const enregistrer = async () => {
-    if (r.articles.some((a) => prix[a.id] === '' || Number(prix[a.id]) < 0)) return toast.error('Indiquez un prix pour chaque article.');
+    if (!lignes.length) return toast.warn('Gardez au moins un article. Pour tout enlever, annulez la réservation.');
+    if (lignes.some((l) => l.prix === '' || Number(l.prix) < 0)) return toast.error('Indiquez un prix pour chaque article.');
+    if (!infos.client_nom.trim()) return toast.warn('Indiquez le nom du client.');
     setEnvoi(true);
     try {
-      await modifierPrixReservation(r.id, prix);
-      toast.success(`Prix mis à jour : ${formaterGNF(total)} à payer au retrait.`);
+      await modifierReservation(r.id, {
+        ...infos,
+        articles: lignes.map((l) => (l.id ? { id: l.id, quantite: l.quantite, prix: Number(l.prix) } : { produit_taille_id: l.produit_taille_id, quantite: l.quantite, prix: Number(l.prix) })),
+      });
+      toast.success(`Réservation ${r.numero} modifiée : ${formaterGNF(total)} à payer au retrait.`);
       onFait();
-    } catch (e) { toast.error(e.response?.data?.message || "Les prix n'ont pas pu être changés."); setEnvoi(false); }
+    } catch (e) { toast.error(e.response?.data?.message || "La réservation n'a pas pu être modifiée."); setEnvoi(false); }
   };
 
   return (
-    <Modal titre={`Prix de ${r.numero}`} onClose={onClose}>
-      <div className="space-y-4">
-        <p className="text-sm text-slate-600">Changez le prix de chaque article. Le reçu de réservation est mis à jour{r.source === 'boutique' ? ' et le client est prévenu dans la discussion' : ''}.</p>
-        <ul className="space-y-3">
-          {r.articles.map((a) => (
-            <li key={a.id} className="flex items-center gap-3">
-              <img src={urlFichier(a.image)} alt="" className="w-11 h-11 rounded-lg object-cover bg-slate-100 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-slate-900 truncate">{a.produit_nom}</p>
-                <p className="text-xs text-slate-500">Taille {a.taille} · Qté {a.quantite} · prix normal {formaterGNF(a.prix_normal)}</p>
-              </div>
-              <label className="w-32 shrink-0">
-                <span className="sr-only">Prix unitaire de {a.produit_nom}</span>
-                <input type="number" min="0" step="500" inputMode="numeric" className="input-champ !py-2 text-right" value={prix[a.id]}
-                  onChange={(e) => setPrix({ ...prix, [a.id]: e.target.value })} />
-              </label>
-            </li>
-          ))}
-        </ul>
-        <div className="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3">
-          <span className="text-sm text-slate-600">Nouveau total à payer au retrait</span>
-          <span className="text-right">
-            {total !== Number(r.total) && <span className="block text-xs text-slate-400 line-through">{formaterGNF(r.total)}</span>}
-            <span className="text-xl font-bold text-slate-900 whitespace-nowrap">{formaterGNF(total)}</span>
-          </span>
+    <Modal titre={`Modifier ${r.numero}`} onClose={onClose} large>
+      <div className="space-y-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="etiquette">Client</label>
+            <input className="input-champ" value={infos.client_nom} onChange={(e) => setInfos({ ...infos, client_nom: e.target.value })} />
+          </div>
+          <div>
+            <label className="etiquette">Téléphone</label>
+            <input className="input-champ" inputMode="tel" value={infos.client_telephone} onChange={(e) => setInfos({ ...infos, client_telephone: e.target.value })} />
+          </div>
         </div>
-        <div className="flex justify-end gap-2">
-          <button onClick={onClose} className="btn-secondary">Annuler</button>
-          <button onClick={enregistrer} disabled={envoi} className="btn-primary !bg-none !bg-orange-500 hover:!bg-orange-600">{envoi ? 'Enregistrement…' : 'Enregistrer les prix'}</button>
+
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <p className="etiquette !mb-0">Articles réservés</p>
+            <button type="button" onClick={ouvrirStock} className="btn-secondary !py-1.5 text-sm"><FiBox /> Ajouter un article</button>
+          </div>
+          {choix && <div className="mb-3"><ChoixStock produits={produits} onChoisir={ajouter} onFermer={() => setChoix(false)} /></div>}
+          {lignes.length === 0 ? (
+            <p className="text-sm text-slate-500 bg-slate-50 rounded-xl px-3 py-3">Aucun article. Ajoutez-en un, ou fermez et annulez la réservation.</p>
+          ) : (
+            <ul className="space-y-2">
+              {lignes.map((l) => (
+                <li key={l.cle} className={`flex flex-wrap items-center gap-3 rounded-xl p-2.5 ${l.nouveau ? 'bg-blue-50 ring-1 ring-blue-200' : 'bg-slate-50'}`}>
+                  {l.image ? <img src={urlFichier(l.image)} alt="" className="w-11 h-11 rounded-lg object-cover bg-white shrink-0" /> : <span className="w-11 h-11 rounded-lg bg-white shrink-0 flex items-center justify-center"><FiImage className="text-slate-300" /></span>}
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium text-slate-900 truncate">{l.nom}</p>
+                    <p className="text-xs text-slate-500">Taille {l.taille}{l.nouveau ? ' · ajouté' : ''} · prix normal {formaterGNF(l.prix_normal)}</p>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button type="button" onClick={() => (l.quantite > 1 ? maj(l.cle, { quantite: l.quantite - 1 }) : enlever(l.cle))} className="w-8 h-8 rounded-lg bg-white ring-1 ring-slate-200 flex items-center justify-center" aria-label={`Un ${l.nom} de moins`}>{l.quantite === 1 ? <FiTrash2 size={14} /> : <FiMinus size={14} />}</button>
+                    <span className="w-7 text-center text-sm font-semibold">{l.quantite}</span>
+                    <button type="button" onClick={() => maj(l.cle, { quantite: l.quantite + 1 })} className="w-8 h-8 rounded-lg bg-white ring-1 ring-slate-200 flex items-center justify-center" aria-label={`Un ${l.nom} de plus`}><FiPlus size={14} /></button>
+                  </div>
+                  <label className="flex items-center gap-2">
+                    <span className="text-xs text-slate-500 whitespace-nowrap">Prix</span>
+                    <input type="number" min="0" step="500" inputMode="numeric" className="input-champ !py-2 !w-32 text-right" value={l.prix}
+                      onChange={(e) => maj(l.cle, { prix: e.target.value })} aria-label={`Prix de ${l.nom}`} />
+                  </label>
+                  <button type="button" onClick={() => enlever(l.cle)} className="p-1.5 text-slate-400 hover:text-red-600" aria-label={`Enlever ${l.nom}`} title="Enlever de la réservation"><FiX size={16} /></button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {miseDeCote && <p className="text-xs text-slate-500 mt-2">Les articles enlevés sont remis en vente ; ceux ajoutés sont retirés du stock.</p>}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="etiquette">Passera les chercher le (facultatif)</label>
+            <input type="date" className="input-champ" value={infos.date_retrait_prevue} onChange={(e) => setInfos({ ...infos, date_retrait_prevue: e.target.value })} />
+          </div>
+          <div>
+            <label className="etiquette">Note (facultatif)</label>
+            <input className="input-champ" value={infos.note} onChange={(e) => setInfos({ ...infos, note: e.target.value })} />
+          </div>
+        </div>
+
+        <div className="sticky bottom-0 -mx-5 -mb-5 px-5 py-3 bg-white border-t border-slate-100 flex items-center justify-between gap-3">
+          <div>
+            <p className="text-xs text-slate-500">À payer au retrait</p>
+            <p className="text-lg font-bold text-slate-900 whitespace-nowrap">
+              {total !== Number(r.total) && <span className="text-xs font-normal text-slate-400 line-through mr-2">{formaterGNF(r.total)}</span>}
+              {formaterGNF(total)}
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <button type="button" onClick={onClose} className="btn-secondary">Annuler</button>
+            <button type="button" onClick={enregistrer} disabled={envoi} className="btn-primary">{envoi ? 'Enregistrement…' : 'Enregistrer'}</button>
+          </div>
         </div>
       </div>
     </Modal>
   );
 }
 
+// ---------- Retrait : le client est là, il paie, la vente et le reçu sont enregistrés ----------
 function Retrait({ reservation: r, onClose, onFait }) {
   const [moyen, setMoyen] = useState(3);
   const [prix, setPrix] = useState(() => Object.fromEntries(r.articles.map((a) => [a.id, a.prix])));

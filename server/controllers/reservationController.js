@@ -272,7 +272,95 @@ exports.modifierPrix = async (req, res) => {
     await t.commit();
     const [maj] = await charger(boutique_id, { id: resa.id });
     if (resa.compte_client_id && total !== ancien) {
-      require('../utils/chat').messageSysteme(resa.compte_client_id, `💰 Nouveau prix pour votre réservation ${resa.numero} : ${String(ancien).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} → ${String(total).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} GNF à payer au retrait.`).catch(() => {});
+      require('../utils/chat').messageSysteme(resa.compte_client_id, `💰 Nouveau prix pour votre réservation ${resa.numero} : ${ancien.toLocaleString('fr-FR')} → ${total.toLocaleString('fr-FR')} GNF à payer au retrait.`).catch(() => {});
+    }
+    res.json(maj);
+  } catch (e) {
+    if (t) await t.rollback().catch(() => {});
+    repondreErreur(res, e);
+  }
+};
+
+// PUT /api/reservations/:id  — modifier une réservation pas encore retirée :
+// { client_nom, client_telephone, note, date_retrait_prevue,
+//   articles: [{ id (article déjà réservé) | produit_taille_id (nouvel article), quantite, prix }] }
+// Les articles absents de la liste sont retirés. Si la réservation est déjà mise de côté, le stock suit :
+// articles retirés ou quantités baissées → remis en vente ; articles ajoutés → retirés du stock (contrôle du stock disponible).
+exports.modifier = async (req, res) => {
+  let t;
+  try {
+    const boutique_id = req.utilisateur.boutique_id;
+    t = await sequelize.transaction();
+    const [resa] = await sequelize.query('SELECT * FROM reservations WHERE id = ? AND boutique_id = ? FOR UPDATE', { ...SELECT, replacements: [req.params.id, boutique_id], transaction: t });
+    if (!resa) throw erreur(404, 'Réservation introuvable.');
+    if (!['a_confirmer', 'en_attente'].includes(resa.statut)) throw erreur(400, 'Cette réservation est déjà retirée ou annulée : elle ne peut plus être modifiée.');
+    const anciens = await sequelize.query('SELECT * FROM reservation_articles WHERE reservation_id = ?', { ...SELECT, replacements: [resa.id], transaction: t });
+    const parAncienId = new Map(anciens.map((a) => [a.id, a]));
+    const stockBloque = Number(resa.stock_bloque ?? 1) === 1;
+
+    const demandes = Array.isArray(req.body.articles) ? req.body.articles : null;
+    if (!demandes) throw erreur(400, 'Liste des articles manquante.');
+    const prixValide = (v, defaut) => {
+      if (v === undefined || v === null || v === '') return defaut;
+      const n = Math.round(Number(v));
+      if (!(n >= 0)) throw erreur(400, 'Un des prix est invalide.');
+      return n;
+    };
+
+    // Nouveaux articles : on lit leurs infos dans les produits de la boutique
+    const nouveauxIds = [...new Set(demandes.filter((d) => !d.id && d.produit_taille_id).map((d) => Number(d.produit_taille_id)))];
+    const infos = new Map();
+    if (nouveauxIds.length) {
+      const tailles = await ProduitTaille.findAll({
+        where: { id: nouveauxIds },
+        include: [{ model: ProduitVariante, attributes: ['id', 'image'], include: [{ model: Produit, attributes: ['id', 'nom', 'prix_normal', 'boutique_id'] }] }],
+        transaction: t,
+      });
+      for (const x of tailles) if (x.ProduitVariante?.Produit?.boutique_id === boutique_id) infos.set(x.id, x);
+    }
+
+    const lignes = [];
+    for (const d of demandes) {
+      const quantite = Math.min(50, Math.max(1, Math.floor(Number(d.quantite) || 1)));
+      if (d.id) {
+        const a = parAncienId.get(Number(d.id));
+        if (!a) throw erreur(400, "Un des articles n'appartient pas à cette réservation. Rechargez la page.");
+        lignes.push({ produit_taille_id: a.produit_taille_id, nom: a.produit_nom, taille: a.taille, image: a.image, prix_normal: Number(a.prix_normal), prix: prixValide(d.prix, Number(a.prix)), quantite });
+      } else {
+        const x = infos.get(Number(d.produit_taille_id));
+        if (!x) throw erreur(409, "Un des articles ajoutés n'existe plus dans les produits.");
+        const normal = Math.round(Number(x.ProduitVariante.Produit.prix_normal));
+        lignes.push({ produit_taille_id: x.id, nom: x.ProduitVariante.Produit.nom, taille: x.taille, image: x.ProduitVariante.image, prix_normal: normal, prix: prixValide(d.prix, normal), quantite });
+      }
+    }
+    if (!lignes.length) throw erreur(400, 'Gardez au moins un article. Pour tout enlever, annulez la réservation.');
+
+    // Stock : on remet ce qui était mis de côté, puis on retire la nouvelle liste (avec contrôle)
+    if (stockBloque) {
+      for (const a of anciens) if (a.produit_taille_id) await ProduitTaille.increment('quantite', { by: a.quantite, where: { id: a.produit_taille_id }, transaction: t });
+      const total = new Map();
+      for (const l of lignes) if (l.produit_taille_id) total.set(l.produit_taille_id, (total.get(l.produit_taille_id) || 0) + l.quantite);
+      if (total.size) await bloquerStock(boutique_id, total, t);
+    }
+
+    await sequelize.query('DELETE FROM reservation_articles WHERE reservation_id = ?', { replacements: [resa.id], transaction: t });
+    for (const l of lignes) {
+      await sequelize.query('INSERT INTO reservation_articles (reservation_id, produit_taille_id, produit_nom, taille, image, prix_normal, prix, quantite) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        { replacements: [resa.id, l.produit_taille_id, l.nom, l.taille, l.image, l.prix_normal, l.prix, l.quantite], transaction: t });
+    }
+    const total = lignes.reduce((s, l) => s + l.prix * l.quantite, 0);
+    const champ = (cle, max) => (req.body[cle] === undefined ? resa[cle] : (String(req.body[cle] || '').trim().slice(0, max) || null));
+    const nom = champ('client_nom', 150) || resa.client_nom;
+    const date = req.body.date_retrait_prevue === undefined ? resa.date_retrait_prevue
+      : (/^\d{4}-\d{2}-\d{2}$/.test(String(req.body.date_retrait_prevue || '')) ? req.body.date_retrait_prevue : null);
+    await sequelize.query('UPDATE reservations SET total = ?, client_nom = ?, client_telephone = ?, note = ?, date_retrait_prevue = ? WHERE id = ?',
+      { replacements: [total, nom, champ('client_telephone', 50), champ('note', 255), date, resa.id], transaction: t });
+    await t.commit();
+
+    const [maj] = await charger(boutique_id, { id: resa.id });
+    if (resa.compte_client_id) {
+      const liste = lignes.map((l) => `• ${l.nom} T.${l.taille}${l.quantite > 1 ? ` ×${l.quantite}` : ''}`).join('\n');
+      require('../utils/chat').messageSysteme(resa.compte_client_id, `✏️ Réservation ${resa.numero} modifiée par la boutique :\n${liste}\nTotal à payer au retrait : ${total.toLocaleString('fr-FR')} GNF.`).catch(() => {});
     }
     res.json(maj);
   } catch (e) {

@@ -352,4 +352,8 @@ module.exports = async function migrerBoutique(sequelize) {
     stock_retire TINYINT(1) NOT NULL DEFAULT 1,
     KEY idx_dette_articles (dette_id)
   )`));
+  // Ajouts sur une dette existante : date de l'ajout (vide = articles de départ)
+  await etape('dette_articles.ajoute_le', async () => {
+    if (!(await colonneExiste('dette_articles', 'ajoute_le'))) await q('ALTER TABLE dette_articles ADD COLUMN ajoute_le DATETIME NULL');
+  });
 };
