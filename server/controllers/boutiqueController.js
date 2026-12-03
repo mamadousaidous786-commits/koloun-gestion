@@ -9,7 +9,8 @@ const sequelize = require('../config/database');
 const { Notification, Livraison, LivraisonArticle } = require('../models');
 const { lireCompte } = require('./compteController');
 const chat = require('../utils/chat');
-const promotions = require('../utils/promotions'); // prix promo (ex. : Black Friday) // la commande apparaît aussi dans la discussion client ↔ boutique
+const promotions = require('../utils/promotions');
+const metaCapi = require('../services/metaCapi'); // Meta API Conversions (événements envoyés par le serveur) // prix promo (ex. : Black Friday) // la commande apparaît aussi dans la discussion client ↔ boutique
 
 const BOUTIQUE_ID = Number(process.env.BOUTIQUE_PUBLIQUE_ID || 1);
 const SELECT = { type: sequelize.QueryTypes.SELECT };
@@ -226,6 +227,14 @@ exports.creerCommande = async (req, res) => {
         { replacements: [id, l.source, l.produit_id || null, l.produit_variante_id || null, l.produit_taille_id || null, l.special_id || null, l.nom, l.image, l.taille, l.quantite, l.prix_unitaire], transaction: t });
     }
     await t.commit();
+
+    // Meta API Conversions : « Purchase » (en plus du pixel du site, compté une seule fois)
+    const suivi = metaCapi.suiviDepuisRequete(req);
+    exec('UPDATE boutique_commandes SET meta_suivi = ? WHERE id = ?', [JSON.stringify(suivi), id]).catch(() => {});
+    sql('SELECT email FROM comptes_clients WHERE id = ?', [compte.compte_id]).then(([cc]) => metaCapi.commandeEnvoyee({
+      reference, suivi, lignes, total,
+      client: { telephone: client_telephone, email: cc?.email, nom: client_nom, compteId: compte.compte_id },
+    })).catch(() => {});
 
     // Alerte dans Koloun Gestion (cloche + notification push si activée)
     Notification.create({

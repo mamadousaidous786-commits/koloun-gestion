@@ -101,6 +101,12 @@ exports.reserver = async (req, res) => {
     await Notification.create({ boutique_id: BOUTIQUE_ID, type: 'reservation_en_ligne', message: `Nouvelle réservation en ligne ${numero} : ${String(c.nom).slice(0, 40)}, ${gnf(somme)}. À confirmer dans Réservations.`.slice(0, 255) }, { transaction: t });
     await t.commit();
     require('../utils/chat').messageReservation(c.id, { id: resaId, numero }).catch(() => {});
+    // Meta API Conversions : « Lead » (en plus du pixel du site, compté une seule fois)
+    require('../services/metaCapi').reservationEnvoyee({
+      numero, total: somme, suivi: require('../services/metaCapi').suiviDepuisRequete(req),
+      lignes: lignes.map(({ x, qte }) => ({ produit_id: x.produit_id, quantite: qte })),
+      client: { telephone, email: c.email, nom: c.nom, compteId: c.id },
+    }).catch(() => {});
     res.status(201).json({ numero, total: somme, compte: compteMaj ? publique(compteMaj) : undefined });
   } catch (e) {
     if (t) await t.rollback().catch(() => {});

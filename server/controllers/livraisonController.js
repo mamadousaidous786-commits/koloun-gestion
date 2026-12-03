@@ -187,6 +187,25 @@ exports.modifier = async (req, res) => {
   }
 };
 
+// Commande en ligne livrée et payée → événement « VenteConfirmee » envoyé à Meta (une seule fois)
+async function venteConfirmeeMeta(livraisonId) {
+  const metaCapi = require('../services/metaCapi');
+  if (!metaCapi.actif()) return;
+  const [c] = await sequelize.query(
+    `SELECT c.id, c.reference, c.client_nom, c.client_telephone, c.total_final, c.compte_client_id, c.meta_suivi, cc.email
+     FROM boutique_commandes c LEFT JOIN comptes_clients cc ON cc.id = c.compte_client_id WHERE c.livraison_id = ? LIMIT 1`,
+    { replacements: [livraisonId], type: sequelize.QueryTypes.SELECT });
+  if (!c) return; // livraison saisie à la main : pas une commande du site
+  const lignes = await sequelize.query('SELECT produit_id, special_id, quantite FROM boutique_commande_lignes WHERE commande_id = ?',
+    { replacements: [c.id], type: sequelize.QueryTypes.SELECT });
+  let suivi = {};
+  try { suivi = JSON.parse(c.meta_suivi || '{}') || {}; } catch { /* ancien format */ }
+  await metaCapi.venteConfirmee({
+    reference: c.reference, total: Number(c.total_final) || 0, suivi, lignes,
+    client: { telephone: c.client_telephone, email: c.email, nom: c.client_nom, compteId: c.compte_client_id },
+  });
+}
+
 // PUT /api/livraisons/:id/statut  { statut: 'livree' | 'annulee' | 'en_cours', motif, moyen_paiement_id }
 // Commande en ligne marquée « Livrée » → la vente est enregistrée automatiquement (stock + caisse).
 // Remise « à livrer » ou annulée après coup → cette vente est supprimée et le stock restauré.
@@ -221,6 +240,7 @@ exports.changerStatut = async (req, res) => {
     }, { transaction: t });
     await t.commit();
 
+    if (statut === 'livree' && !etaitLivree) venteConfirmeeMeta(l.id).catch(() => {}); // Meta API Conversions
     if (statut !== 'en_cours') {
       prevenir(req, statut === 'livree' ? 'livraison_livree' : 'livraison_annulee',
         statut === 'livree' ? `Livraison ${l.numero} effectuée : ${l.article} pour ${l.client_nom}.${vente ? ` Vente ${vente.numero_recu} enregistrée.` : ''}` : `Livraison ${l.numero} annulée (${l.motif}) : ${l.article} pour ${l.client_nom}.`);

@@ -334,6 +334,11 @@ module.exports = async function migrerBoutique(sequelize) {
   });
 
   // Dettes avec des articles du stock (prix par article ; le stock est retiré à l'enregistrement)
+  // Meta API Conversions : cookies du pixel et navigateur gardés avec la commande (pour l'événement « livrée »)
+  await etape('boutique_commandes.meta_suivi', async () => {
+    if (!(await colonneExiste('boutique_commandes', 'meta_suivi'))) await q('ALTER TABLE boutique_commandes ADD COLUMN meta_suivi TEXT NULL');
+  });
+
   await etape('dette_articles', () => q(`CREATE TABLE IF NOT EXISTS dette_articles (
     id INT AUTO_INCREMENT PRIMARY KEY,
     dette_id INT NOT NULL,
