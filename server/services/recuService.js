@@ -181,7 +181,7 @@ function donneesCommandeSpeciale(c, boutique) {
 }
 
 // Reçu de réservation : articles mis de côté, montant à payer au retrait
-const STATUT_RESA = { a_confirmer: 'À confirmer', en_attente: 'Mis de côté', retiree: 'Retirée', annulee: 'Annulée' };
+const STATUT_RESA = { a_confirmer: 'À confirmer', en_attente: 'Mis de côté', en_livraison: 'En livraison', retiree: 'Retirée', annulee: 'Annulée' };
 function donneesReservation(r, boutique) {
   const lignes = (r.articles || []).map((a) => ({
     designation: a.taille ? `${a.produit_nom} (Taille ${a.taille})` : a.produit_nom,

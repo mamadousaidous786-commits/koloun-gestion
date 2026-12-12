@@ -1,14 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'react-toastify';
-import { FiBookmark, FiGlobe, FiPlus, FiMinus, FiSearch, FiX, FiCheck, FiPrinter, FiPhone, FiCalendar, FiImage, FiTrash2, FiFileText, FiEdit3, FiBox } from 'react-icons/fi';
+import { FiBookmark, FiGlobe, FiPlus, FiMinus, FiSearch, FiX, FiCheck, FiPrinter, FiPhone, FiCalendar, FiImage, FiTrash2, FiFileText, FiEdit3, FiBox, FiTruck } from 'react-icons/fi';
 import { FaWhatsapp } from 'react-icons/fa';
+import { Link } from 'react-router-dom';
 import EnTete from '../components/EnTete';
 import Modal from '../components/Modal';
 import ChampClient from '../components/ChampClient';
 import { listerProduits } from '../services/produitService';
 import { listerClients } from '../services/clientService';
 import { genererRecu } from '../services/venteService';
-import { listerReservations, creerReservation, retirerReservation, annulerReservation, confirmerReservation, prolongerReservation, recuReservation, modifierReservation } from '../services/reservationService';
+import { listerReservations, creerReservation, retirerReservation, annulerReservation, confirmerReservation, prolongerReservation, recuReservation, modifierReservation, envoyerEnLivraison } from '../services/reservationService';
 import ChoixStock from '../components/ChoixStock';
 import { urlFichier } from '../utils/fichiers';
 import { formaterGNF, formaterDate, lienWhatsApp, lienAppel, aujourdhui } from '../utils/format';
@@ -23,6 +24,7 @@ const MOYENS_PAIEMENT = [
 const FILTRES = [
   { cle: 'a_confirmer', libelle: 'À confirmer' },
   { cle: 'en_attente', libelle: 'Mises de côté' },
+  { cle: 'en_livraison', libelle: 'En livraison' },
   { cle: 'retiree', libelle: 'Retirées' },
   { cle: 'annulee', libelle: 'Annulées' },
   { cle: 'toutes', libelle: 'Toutes' },
@@ -31,6 +33,7 @@ const FILTRES = [
 const STATUTS = {
   a_confirmer: { libelle: 'À confirmer', classe: 'bg-blue-50 text-blue-700 ring-blue-200' },
   en_attente: { libelle: 'Mise de côté', classe: 'bg-amber-50 text-amber-700 ring-amber-200' },
+  en_livraison: { libelle: 'En livraison', classe: 'bg-violet-50 text-violet-700 ring-violet-200' },
   retiree: { libelle: 'Retirée', classe: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
   annulee: { libelle: 'Annulée', classe: 'bg-slate-100 text-slate-500 ring-slate-200' },
 };
@@ -103,7 +106,8 @@ export default function Reservations() {
   const [chargement, setChargement] = useState(true);
   const [creation, setCreation] = useState(false);
   const [retrait, setRetrait] = useState(null);     // réservation à encaisser
-  const [prixResa, setPrixResa] = useState(null);   // réservation à modifier (articles, quantités, prix, client)
+  const [prixResa, setPrixResa] = useState(null);
+  const [livraisonResa, setLivraisonResa] = useState(null); // réservation à envoyer dans les livraisons du jour   // réservation à modifier (articles, quantités, prix, client)
   const [annulation, setAnnulation] = useState(null); // { reservation, motif }
 
   const charger = () => {
@@ -185,12 +189,13 @@ export default function Reservations() {
         </div>
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {liste.map((r) => <CarteReservation key={r.id} r={r} onRetirer={() => setRetrait(r)} onPrix={() => setPrixResa(r)} onConfirmer={() => confirmer(r)} onProlonger={async (j) => { await prolongerReservation(r.id, j); charger(); }} onAnnuler={() => setAnnulation({ reservation: r, motif: '' })} />)}
+          {liste.map((r) => <CarteReservation key={r.id} r={r} onRetirer={() => setRetrait(r)} onPrix={() => setPrixResa(r)} onLivraison={() => setLivraisonResa(r)} onConfirmer={() => confirmer(r)} onProlonger={async (j) => { await prolongerReservation(r.id, j); charger(); }} onAnnuler={() => setAnnulation({ reservation: r, motif: '' })} />)}
         </div>
       )}
 
       {creation && <NouvelleReservation onClose={() => setCreation(false)} onCree={(r) => { setCreation(false); setFiltre('en_attente'); setRecherche(''); toast.success(`Réservation ${r.numero} enregistrée : articles mis de côté.`); charger(); }} />}
       {retrait && <Retrait reservation={retrait} onClose={() => setRetrait(null)} onFait={() => { setRetrait(null); charger(); }} />}
+      {livraisonResa && <VersLivraison reservation={livraisonResa} onClose={() => setLivraisonResa(null)} onFait={() => { setLivraisonResa(null); charger(); }} />}
       {prixResa && <ModifierReservation reservation={prixResa} onClose={() => setPrixResa(null)} onFait={() => { setPrixResa(null); charger(); }} />}
 
       {annulation && (
@@ -232,7 +237,7 @@ export default function Reservations() {
   );
 }
 
-function CarteReservation({ r, onRetirer, onPrix, onConfirmer, onAnnuler, onProlonger }) {
+function CarteReservation({ r, onRetirer, onPrix, onLivraison, onConfirmer, onAnnuler, onProlonger }) {
   const [envoi, setEnvoi] = useState(false);
   const s = STATUTS[r.statut];
   return (
@@ -267,7 +272,7 @@ function CarteReservation({ r, onRetirer, onPrix, onConfirmer, onAnnuler, onProl
       </ul>
 
       <div className="flex items-center justify-between mt-3 pt-3 border-t border-slate-100">
-        <span className="text-sm text-slate-500">{r.statut === 'retiree' ? 'Payé' : r.statut === 'annulee' ? 'Montant' : 'À payer au retrait'}</span>
+        <span className="text-sm text-slate-500">{r.statut === 'retiree' ? 'Payé' : r.statut === 'annulee' ? 'Montant' : r.statut === 'en_livraison' ? 'À encaisser à la livraison' : 'À payer au retrait'}</span>
         <span className="text-lg font-bold text-slate-900 whitespace-nowrap">{formaterGNF(r.total)}</span>
       </div>
 
@@ -287,7 +292,8 @@ function CarteReservation({ r, onRetirer, onPrix, onConfirmer, onAnnuler, onProl
           </p>
         )}
         {r.statut === 'a_confirmer' && <p className="text-blue-700">Stock pas encore retiré : confirmez pour mettre les articles de côté.</p>}
-        {r.statut === 'retiree' && <p className="text-emerald-700">Retiré le {formaterDate(r.date_traitement)} · reçu {r.numero_recu}</p>}
+        {r.statut === 'en_livraison' && <p className="text-violet-700">Envoyée en livraison {r.livraison_numero} du {formaterDate(r.date_livraison)} · la vente sera enregistrée quand la livraison sera validée.</p>}
+        {r.statut === 'retiree' && <p className="text-emerald-700">{r.livraison_numero ? 'Livrée' : 'Retiré'} le {formaterDate(r.date_traitement)} · reçu {r.numero_recu}{r.livraison_numero ? ` · livraison ${r.livraison_numero}` : ''}</p>}
         {r.statut === 'annulee' && <p>Annulée le {formaterDate(r.date_traitement)}{r.motif ? ` : ${r.motif}` : ''}</p>}
       </div>
 
@@ -303,6 +309,12 @@ function CarteReservation({ r, onRetirer, onPrix, onConfirmer, onAnnuler, onProl
             <button onClick={onRetirer} className="btn-primary flex-1 !bg-none !bg-emerald-600 hover:!bg-emerald-700"><FiCheck /> Client passé : encaisser</button>
             <button onClick={onAnnuler} className="btn-secondary !px-3" title="Annuler la réservation" aria-label="Annuler la réservation"><FiX /></button>
           </div>
+        )}
+        {['a_confirmer', 'en_attente'].includes(r.statut) && (
+          <button onClick={onLivraison} className="btn-secondary w-full !text-violet-700"><FiTruck /> Envoyer en livraison</button>
+        )}
+        {r.statut === 'en_livraison' && (
+          <Link to="/livraisons" className="btn-secondary w-full !text-violet-700"><FiTruck /> Voir dans Livraisons</Link>
         )}
         {r.statut === 'retiree' && r.vente_id && (
           <div className="flex gap-2">
@@ -686,6 +698,71 @@ function Retrait({ reservation: r, onClose, onFait }) {
           <button disabled={envoi} onClick={() => encaisser(true)} className="btn-primary !bg-none !bg-emerald-600 hover:!bg-emerald-700"><FiPrinter /> Encaisser et ouvrir le reçu</button>
         </div>
       </div>
+    </Modal>
+  );
+}
+
+// Envoyer une réservation dans « Livraisons » : elle apparaît dans les livraisons du jour (ou du jour choisi).
+// Le paiement et la vente se font quand la livraison est validée « Livrée ».
+function VersLivraison({ reservation: r, onClose, onFait }) {
+  const [f, setF] = useState({ adresse: '', date_livraison: aujourdhui(), montant_livraison: '', livreur: '', note: '' });
+  const [envoi, setEnvoi] = useState(false);
+  const frais = Number(f.montant_livraison) || 0;
+
+  const envoyer = async (e) => {
+    e.preventDefault();
+    if (!f.adresse.trim()) return toast.warn("Indiquez l'adresse de livraison.");
+    setEnvoi(true);
+    try {
+      const rep = await envoyerEnLivraison(r.id, { ...f, montant_livraison: frais });
+      const duJour = rep.livraison.date_livraison === aujourdhui();
+      toast.success(`Réservation ${r.numero} envoyée en livraison ${rep.livraison.numero}${duJour ? ' (livraisons du jour)' : ` pour le ${formaterDate(rep.livraison.date_livraison)}`}.`);
+      onFait();
+    } catch (err) { toast.error(err.response?.data?.message || "La réservation n'a pas pu être envoyée en livraison."); setEnvoi(false); }
+  };
+
+  return (
+    <Modal titre={`Livrer ${r.numero}`} onClose={onClose}>
+      <form onSubmit={envoyer} className="space-y-4">
+        <div className="rounded-xl bg-slate-50 p-3">
+          <p className="text-sm font-semibold text-slate-900">{r.client_nom}{r.client_telephone ? ` · ${r.client_telephone}` : ''}</p>
+          <ul className="mt-1.5 space-y-0.5 text-sm text-slate-600">
+            {r.articles.map((a) => <li key={a.id}>{a.produit_nom} · T.{a.taille}{a.quantite > 1 ? ` ×${a.quantite}` : ''} — {formaterGNF(a.prix * a.quantite)}</li>)}
+          </ul>
+          {r.statut === 'a_confirmer' && <p className="text-xs text-blue-700 mt-2">Les articles seront retirés du stock maintenant.</p>}
+        </div>
+        <div>
+          <label className="etiquette">Adresse de livraison</label>
+          <input autoFocus className="input-champ" placeholder="Quartier, repère…" value={f.adresse} onChange={(e) => setF({ ...f, adresse: e.target.value })} />
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="etiquette">Jour de livraison</label>
+            <input type="date" className="input-champ" value={f.date_livraison} onChange={(e) => setF({ ...f, date_livraison: e.target.value })} />
+          </div>
+          <div>
+            <label className="etiquette">Frais de livraison</label>
+            <input type="number" min="0" step="1000" inputMode="numeric" className="input-champ" placeholder="0" value={f.montant_livraison} onChange={(e) => setF({ ...f, montant_livraison: e.target.value })} />
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="etiquette">Livreur (facultatif)</label>
+            <input className="input-champ" value={f.livreur} onChange={(e) => setF({ ...f, livreur: e.target.value })} />
+          </div>
+          <div>
+            <label className="etiquette">Note (facultatif)</label>
+            <input className="input-champ" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} />
+          </div>
+        </div>
+        <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
+          <div>
+            <p className="text-xs text-slate-500">À encaisser à la livraison</p>
+            <p className="text-lg font-bold text-slate-900">{formaterGNF(r.total)}{frais > 0 && <span className="text-sm font-normal text-slate-500"> + {formaterGNF(frais)} de livraison</span>}</p>
+          </div>
+          <button type="submit" disabled={envoi} className="btn-primary"><FiTruck /> {envoi ? 'Envoi…' : 'Envoyer en livraison'}</button>
+        </div>
+      </form>
     </Modal>
   );
 }

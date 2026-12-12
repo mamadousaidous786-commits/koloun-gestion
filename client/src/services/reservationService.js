@@ -10,5 +10,7 @@ export const confirmerReservation = (id) => api.put(`/reservations/${id}/confirm
 export const prolongerReservation = (id, jours) => api.put(`/reservations/${id}/prolonger`, { jours }).then((r) => r.data);
 export const recuReservation = (id) => api.get(`/reservations/${id}/recu`).then((r) => r.data); // lien du reçu de réservation (PDF)
 // Modifier une réservation : articles (ajouter, enlever, quantités), prix, infos du client
+// Envoyer la réservation dans les livraisons (du jour par défaut)
+export const envoyerEnLivraison = (id, donnees) => api.post(`/reservations/${id}/livraison`, donnees).then((r) => r.data);
 export const modifierReservation = (id, donnees) => api.put(`/reservations/${id}`, donnees).then((r) => r.data);
 export const modifierPrixReservation = (id, prix) => api.put(`/reservations/${id}/prix`, { prix }).then((r) => r.data); // prix article par article

@@ -218,6 +218,12 @@ module.exports = async function migrerBoutique(sequelize) {
     }
   });
 
+  // Réservation envoyée en livraison (rubrique Livraisons du jour)
+  await etape('reservations.livraison', async () => {
+    await q("ALTER TABLE reservations MODIFY statut ENUM('a_confirmer','en_attente','en_livraison','retiree','annulee') NOT NULL DEFAULT 'en_attente'");
+    if (!(await colonneExiste('reservations', 'livraison_id'))) await q('ALTER TABLE reservations ADD COLUMN livraison_id INT NULL');
+  });
+
   // Réservations : date limite de retrait (annulation automatique) et rappel la veille
   await etape('reservations.expiration', async () => {
     if (!(await colonneExiste('reservations', 'date_expiration'))) {

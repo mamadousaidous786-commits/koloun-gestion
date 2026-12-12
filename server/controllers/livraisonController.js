@@ -241,6 +241,11 @@ exports.changerStatut = async (req, res) => {
     await t.commit();
 
     if (statut === 'livree' && !etaitLivree) venteConfirmeeMeta(l.id).catch(() => {}); // Meta API Conversions
+    // Réservation envoyée en livraison : elle suit le statut de la livraison
+    const statutResa = { livree: 'retiree', annulee: 'annulee', en_cours: 'en_livraison' }[statut];
+    sequelize.query(`UPDATE reservations SET statut = ?, vente_id = ?, motif = ${statut === 'annulee' ? '?' : 'motif'}, date_traitement = NOW()
+      WHERE livraison_id = ? AND statut IN ('en_livraison', 'retiree', 'annulee')`,
+    { replacements: [statutResa, statut === 'livree' ? (vente?.id || l.vente_id || null) : null, ...(statut === 'annulee' ? [`Livraison annulée : ${l.motif || ''}`.slice(0, 255)] : []), l.id] }).catch(() => {});
     if (statut !== 'en_cours') {
       prevenir(req, statut === 'livree' ? 'livraison_livree' : 'livraison_annulee',
         statut === 'livree' ? `Livraison ${l.numero} effectuée : ${l.article} pour ${l.client_nom}.${vente ? ` Vente ${vente.numero_recu} enregistrée.` : ''}` : `Livraison ${l.numero} annulée (${l.motif}) : ${l.article} pour ${l.client_nom}.`);

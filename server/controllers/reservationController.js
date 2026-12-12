@@ -63,13 +63,14 @@ async function charger(boutique_id, { id, statut, recherche } = {}) {
     const m = `%${recherche}%`; valeurs.push(m, m, m, m);
   }
   const liste = await sequelize.query(
-    `SELECT r.*, v.numero_recu, CONCAT_WS(' ', u.nom, u.prenom) AS cree_par_nom, CONCAT_WS(' ', t.nom, t.prenom) AS traite_par_nom
+    `SELECT r.*, v.numero_recu, lv.numero AS livraison_numero, lv.statut AS livraison_statut, lv.date_livraison, CONCAT_WS(' ', u.nom, u.prenom) AS cree_par_nom, CONCAT_WS(' ', t.nom, t.prenom) AS traite_par_nom
      FROM reservations r
      LEFT JOIN ventes v ON v.id = r.vente_id
+     LEFT JOIN livraisons lv ON lv.id = r.livraison_id
      LEFT JOIN utilisateurs u ON u.id = r.cree_par
      LEFT JOIN utilisateurs t ON t.id = r.traite_par
      WHERE ${conditions.join(' AND ')}
-     ORDER BY FIELD(r.statut, 'a_confirmer', 'en_attente', 'retiree', 'annulee'), r.created_at DESC LIMIT 300`, { ...SELECT, replacements: valeurs });
+     ORDER BY FIELD(r.statut, 'a_confirmer', 'en_attente', 'en_livraison', 'retiree', 'annulee'), r.created_at DESC LIMIT 300`, { ...SELECT, replacements: valeurs });
   if (!liste.length) return [];
   const articles = await sequelize.query(
     `SELECT * FROM reservation_articles WHERE reservation_id IN (${liste.map((r) => Number(r.id)).join(',')}) ORDER BY id`, SELECT);
@@ -363,6 +364,68 @@ exports.modifier = async (req, res) => {
       require('../utils/chat').messageSysteme(resa.compte_client_id, `✏️ Réservation ${resa.numero} modifiée par la boutique :\n${liste}\nTotal à payer au retrait : ${total.toLocaleString('fr-FR')} GNF.`).catch(() => {});
     }
     res.json(maj);
+  } catch (e) {
+    if (t) await t.rollback().catch(() => {});
+    repondreErreur(res, e);
+  }
+};
+
+// POST /api/reservations/:id/livraison { adresse, date_livraison, montant_livraison, livreur, note }
+// La réservation part dans « Livraisons » (du jour par défaut). Les articles déjà mis de côté passent tels quels
+// dans la livraison (pas de double retrait du stock) ; une réservation « À confirmer » retire le stock maintenant.
+// Ensuite tout se gère dans Livraisons : « Livrée » → vente + reçu (et la réservation passe « Retirée ») ;
+// « Annulée » → le stock revient (et la réservation passe « Annulée »).
+exports.versLivraison = async (req, res) => {
+  let t;
+  try {
+    const boutique_id = req.utilisateur.boutique_id;
+    const { Livraison, LivraisonArticle } = require('../models');
+    const stockLivraison = require('../utils/livraisonStock');
+    t = await sequelize.transaction();
+    const [resa] = await sequelize.query('SELECT * FROM reservations WHERE id = ? AND boutique_id = ? FOR UPDATE', { ...SELECT, replacements: [req.params.id, boutique_id], transaction: t });
+    if (!resa) throw erreur(404, 'Réservation introuvable.');
+    if (!['a_confirmer', 'en_attente'].includes(resa.statut)) throw erreur(400, resa.statut === 'en_livraison' ? 'Cette réservation est déjà en livraison.' : 'Cette réservation est déjà retirée ou annulée.');
+    const articles = await sequelize.query('SELECT * FROM reservation_articles WHERE reservation_id = ? ORDER BY id', { ...SELECT, replacements: [resa.id], transaction: t });
+    if (!articles.length) throw erreur(400, 'Cette réservation ne contient aucun article.');
+
+    const jour = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body.date_livraison || '')) ? req.body.date_livraison : new Date().toISOString().slice(0, 10);
+    const prefixe = `LIV-${jour.replace(/-/g, '')}-`;
+    const nb = await Livraison.count({ where: { boutique_id, numero: { [Op.like]: `${prefixe}%` } }, transaction: t });
+    const dejaRetire = resa.statut === 'en_attente' && Number(resa.stock_bloque ?? 1) === 1;
+    const total = articles.reduce((s, a) => s + Number(a.prix) * a.quantite, 0);
+    const texte = (v, n) => (String(v || '').trim().slice(0, n) || null);
+    const livraison = await Livraison.create({
+      boutique_id,
+      numero: `${prefixe}${String(nb + 1).padStart(3, '0')}`,
+      date_livraison: jour,
+      client_nom: resa.client_nom || 'Client',
+      client_telephone: resa.client_telephone || null,
+      adresse: texte(req.body.adresse, 255),
+      article: articles.map((a) => a.produit_nom).join(' + ').slice(0, 200),
+      taille: articles.map((a) => a.taille).filter(Boolean).join(', ').slice(0, 30) || null,
+      image: articles.find((a) => a.image)?.image || null,
+      montant_livraison: Math.max(0, Math.round(Number(req.body.montant_livraison) || 0)),
+      montant_a_encaisser: total,
+      livreur: texte(req.body.livreur, 100),
+      note: texte(req.body.note, 255) || `Réservation ${resa.numero}${resa.note ? ` · ${resa.note}` : ''}`.slice(0, 255),
+      cree_par: req.utilisateur.id,
+    }, { transaction: t });
+    await LivraisonArticle.bulkCreate(articles.map((a) => ({
+      livraison_id: livraison.id, designation: a.produit_nom, taille: a.taille, image: a.image, produit_taille_id: a.produit_taille_id,
+      quantite: a.quantite, prix: a.prix, prix_normal: a.prix_normal, stock_retire: dejaRetire && !!a.produit_taille_id,
+    })), { transaction: t });
+    if (!dejaRetire) await stockLivraison.retirerStock(livraison, t); // « À confirmer » : le stock est retiré maintenant (contrôle)
+    await sequelize.query("UPDATE reservations SET statut = 'en_livraison', livraison_id = ?, traite_par = ?, date_traitement = NOW() WHERE id = ?",
+      { replacements: [livraison.id, req.utilisateur.id, resa.id], transaction: t });
+    await t.commit(); t = null;
+
+    Notification.create({ boutique_id, utilisateur_id: req.utilisateur.id, type: 'livraison_nouvelle',
+      message: `Réservation ${resa.numero} envoyée en livraison ${livraison.numero} pour ${livraison.client_nom}${livraison.adresse ? ` (${livraison.adresse})` : ''}.`.slice(0, 255) }).catch(() => {});
+    if (resa.compte_client_id) {
+      require('../utils/chat').messageSysteme(resa.compte_client_id, `🚚 Votre réservation ${resa.numero} va vous être livrée${livraison.adresse ? ` à ${livraison.adresse}` : ''}. À payer à la livraison : ${(total + Number(livraison.montant_livraison)).toLocaleString('fr-FR')} GNF.`).catch(() => {});
+    }
+    const [maj] = await charger(boutique_id, { id: resa.id });
+    res.status(201).json({ reservation: maj, livraison: { id: livraison.id, numero: livraison.numero, date_livraison: jour } });
   } catch (e) {
     if (t) await t.rollback().catch(() => {});
     repondreErreur(res, e);

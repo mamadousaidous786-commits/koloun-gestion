@@ -12,7 +12,8 @@ router.post('/', ctrl.creer);
 router.put('/:id/confirmer', ctrl.confirmer);
 router.put('/:id/prolonger', ctrl.prolonger);   // plus de temps pour venir chercher // réservation faite en ligne → stock mis de côté
 router.put('/:id/prix', ctrl.modifierPrix);
-router.put('/:id', ctrl.modifier);   // articles (ajouter, enlever, quantités), prix et infos du client   // prix article par article (avant le retrait)
+router.put('/:id', ctrl.modifier);
+router.post('/:id/livraison', ctrl.versLivraison); // envoyer la réservation dans les livraisons du jour   // articles (ajouter, enlever, quantités), prix et infos du client   // prix article par article (avant le retrait)
 router.put('/:id/retrait', ctrl.retirer);
 router.put('/:id/annuler', ctrl.annuler);
 router.get('/:id/recu', ctrl.recu);
