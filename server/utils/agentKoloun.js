@@ -154,7 +154,7 @@ function consignes(conv) {
 Canal : ${conv.canal === 'whatsapp' ? 'WhatsApp' : conv.canal === 'messenger' ? 'Messenger' : 'test interne'}.${conv.nom ? ` Client : ${conv.nom}.` : ''}${conv.telephone ? ` Téléphone : ${conv.telephone}.` : ''}
 
 LA BOUTIQUE
-- Adresse : Lambanyi, Forage Dadis, Conakry. WhatsApp : +224 627 25 84 97. Site : ${SITE()}
+- Adresse : Lambanyi, Forage Dadis, Conakry. WhatsApp (messages uniquement) : +224 663 46 67 87. Appels uniquement : +224 627 25 84 97. Site : ${SITE()}
 - Livraison à Conakry (frais selon le quartier, confirmés par le vendeur) ou retrait gratuit en boutique.
 - Paiement à la réception : espèces, Orange Money ou paiement marchand.
 - Commandes spéciales (modèles sur commande) : 50 % d'avance à la commande, le reste à la livraison.
