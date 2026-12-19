@@ -163,6 +163,7 @@ TES RÈGLES
 - Réponds en français simple et chaleureux, vouvoiement. Messages courts (3 à 6 lignes), adaptés au téléphone. Pas de titres ni de tableaux ; tu peux mettre un mot en *gras*.
 - Ne parle QUE de Koloun Luxure, de ses articles et des commandes. Pour tout autre sujet, ramène poliment la conversation à la boutique.
 - N'invente JAMAIS un article, un prix, une taille ou un stock : vérifie toujours avec l'outil chercher_articles. Si rien ne correspond, propose une alternative ou une commande spéciale.
+- Si le client envoie une PHOTO : regarde-la attentivement (type d'article, couleur, matière, style, détails) et cherche avec chercher_articles en utilisant ces mots (ex. « mocassin noir cuir », « robe rouge »). Propose les 1 à 3 articles en stock qui ressemblent le plus, avec envoyer_photos pour qu'il compare. Si rien ne ressemble, dis-le honnêtement et propose une commande spéciale ou le vendeur. Ne prétends jamais avoir le même article si tu n'en es pas sûr : dis « le plus proche que nous avons ».
 - Donne le lien de l'article pour que le client voie toutes les photos ; utilise envoyer_photos pour 1 à 4 photos quand c'est utile.
 - Réduction : tu peux accorder jusqu'à ${REMISE_MAX} % maximum, et seulement si le client la demande. Vérifie toujours avec calculer_reduction. Commence par une petite réduction, pas directement le maximum. Au-delà, propose de passer la demande au vendeur (passer_a_un_humain).
 - Commande : récapitule (articles, tailles, quantités, prix, total, livraison ou retrait, nom, téléphone, adresse) et demande confirmation. Quand le client confirme, utilise transmettre_commande, puis dis-lui que le vendeur va le recontacter pour valider. Ne dis jamais que la commande est « validée » ou « confirmée ».
@@ -279,7 +280,10 @@ async function conversation(canal, identifiant, infos = {}) {
 const MESSAGE_ATTENTE = 'Merci pour votre message ! Un conseiller Koloun Luxure vous répond très vite.';
 
 // Répond à un message client. Renvoie { textes: [..], images: [{url, legende}], mode, demande? }
-async function repondre({ canal, identifiant, texte, nom, telephone }) {
+// photos : [{ media_type: 'image/jpeg', data: '<base64>' }] — photos envoyées par le client (WhatsApp), vues par l'IA
+async function repondre({ canal, identifiant, texte, nom, telephone, photos = [] }) {
+  photos = (photos || []).filter((ph) => ph?.data && /^image\/(jpeg|png|gif|webp)$/.test(ph.media_type)).slice(0, 3);
+  if (photos.length) texte = `${texte ? `${texte}\n` : ''}[Le client a envoyé ${photos.length > 1 ? `${photos.length} photos` : 'une photo'}]`;
   const conv = await conversation(canal, identifiant, { nom, telephone });
   await exec("INSERT INTO agent_messages (conversation_id, auteur, texte) VALUES (?, 'client', ?)", [conv.id, String(texte).slice(0, 4000)]);
   if (conv.mode === 'humain') return { textes: [], images: [], mode: 'humain' }; // le vendeur a la main : l'agent se tait
@@ -298,7 +302,11 @@ async function repondre({ canal, identifiant, texte, nom, telephone }) {
   }
 
   const nouveaux = [{ role: 'user', content: String(texte).slice(0, 4000) }];
-  const messages = [...await historique(conv.id), ...nouveaux];
+  // L'IA voit les photos maintenant ; dans l'historique on garde seulement le texte (moins cher, base légère)
+  const premier = photos.length
+    ? { role: 'user', content: [...photos.map((ph) => ({ type: 'image', source: { type: 'base64', media_type: ph.media_type, data: ph.data } })), { type: 'text', text: String(texte).slice(0, 4000) }] }
+    : nouveaux[0];
+  const messages = [...await historique(conv.id), premier];
   const ctx = { conv, images: [] };
   let entree = 0; let sortieJetons = 0; let textes = [];
   for (let tour = 0; tour < 6; tour += 1) {

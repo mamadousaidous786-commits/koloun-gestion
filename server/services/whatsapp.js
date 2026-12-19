@@ -68,6 +68,38 @@ async function envoyer(phoneId, to, { textes = [], images = [] }) {
   }
 }
 
+// ---------------------------------------------------------------- Photos envoyées par le client
+// Meta donne un identifiant (et parfois une adresse) ; on télécharge l'image pour que l'agent la voie.
+async function telechargerPhoto(media, phoneId) {
+  const { jeton, api } = cfg();
+  const entetes = { Authorization: `Bearer ${jeton}` };
+  const lire = async (url) => {
+    const r = await fetch(url, { headers: entetes, signal: AbortSignal.timeout(20000) });
+    if (!r.ok) throw new Error(`${r.status}`);
+    const type = (r.headers.get('content-type') || media.mime_type || 'image/jpeg').split(';')[0].trim();
+    if (!type.startsWith('image/')) throw new Error(`pas une image (${type})`);
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length > 4.5 * 1024 * 1024) throw new Error('photo trop lourde');
+    return { media_type: type === 'image/jpg' ? 'image/jpeg' : type, data: buf.toString('base64') };
+  };
+  const essais = [];
+  if (media.url) essais.push(() => lire(media.url));
+  if (media.id) {
+    essais.push(async () => {
+      const r = await fetch(`${api}/${media.id}${phoneId ? `?phone_number_id=${phoneId}` : ''}`, { headers: entetes, signal: AbortSignal.timeout(15000) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.url) throw new Error(d?.error?.message || `adresse introuvable (${r.status})`);
+      return lire(d.url);
+    });
+  }
+  let derniere = 'aucune information';
+  for (const essai of essais) {
+    try { return await essai(); } catch (e) { derniere = e.message; }
+  }
+  console.warn(`[WhatsApp] photo du client non téléchargée : ${derniere}`);
+  return null;
+}
+
 // ---------------------------------------------------------------- Réception
 const vus = new Set();               // identifiants déjà traités (Meta renvoie parfois deux fois)
 const enAttente = new Map();          // numéro client → { textes, nom, phoneId, depuis, minuteur }
@@ -127,7 +159,7 @@ async function traiter(numero) {
   if (!p) return;
   enAttente.delete(numero);
   const texte = p.textes.filter(Boolean).join('\n');
-  if (!texte) return;
+  if (!texte && !p.photos?.length) return;
   try {
     if (!(await peutRepondre(numero, p.depuis))) {
       // Le vendeur s'en occupe : on garde seulement la trace du message du client
@@ -135,7 +167,8 @@ async function traiter(numero) {
       await exec("INSERT INTO agent_messages (conversation_id, auteur, texte) VALUES (?, 'client', ?)", [conv.id, texte.slice(0, 4000)]);
       return;
     }
-    const r = await agent.repondre({ canal: 'whatsapp', identifiant: numero, texte, nom: p.nom, telephone: `+${numero}` });
+    const photos = (await Promise.all((p.photos || []).slice(0, 3).map((m) => telechargerPhoto(m, p.phoneId)))).filter(Boolean);
+    const r = await agent.repondre({ canal: 'whatsapp', identifiant: numero, texte: photos.length ? texte.replace(/\[Le client a envoyé une photo\]\n?/g, '').replace(/\[Photo envoyée\] /g, '').trim() : texte, nom: p.nom, telephone: `+${numero}`, photos });
     if (r.textes?.length || r.images?.length) await envoyer(p.phoneId, numero, r);
   } catch (e) {
     console.warn('[WhatsApp] réponse de l\'agent impossible :', e.message);
@@ -151,11 +184,13 @@ function recevoirMessage(m, value) {
   const phoneId = cfg().phoneId || value.metadata?.phone_number_id;
   const { delaiMs } = cfg();
   let p = enAttente.get(numero);
-  if (!p) { p = { textes: [], nom, phoneId, depuis: Date.now() }; enAttente.set(numero, p); }
+  if (!p) { p = { textes: [], photos: [], nom, phoneId, depuis: Date.now() }; enAttente.set(numero, p); }
   p.textes.push(texte);
+  if (m.type === 'image' && (m.image?.id || m.image?.url)) p.photos.push(m.image);
   // Un nouveau message relance l'attente : l'agent répond une fois au groupe de messages
   clearTimeout(p.minuteur);
-  p.minuteur = setTimeout(() => traiter(numero), delaiMs);
+  // Une photo arrive souvent avec un texte juste après : on attend 4 s minimum pour tout regrouper
+  p.minuteur = setTimeout(() => traiter(numero), Math.max(delaiMs, 4000));
 }
 
 // POST /api/whatsapp/webhook
