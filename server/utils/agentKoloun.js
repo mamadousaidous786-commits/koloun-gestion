@@ -100,6 +100,15 @@ const OUTILS = [
     },
   },
   {
+    name: 'voir_photos_articles',
+    description: "Te MONTRE (à toi, pas au client) les photos de 1 à 4 articles du stock, pour les comparer avec la photo envoyée par le client et trouver le même ou le plus ressemblant. Utilise-le après chercher_articles dès que le client a envoyé une photo.",
+    input_schema: {
+      type: 'object',
+      properties: { article_ids: { type: 'array', items: { type: 'integer' }, description: '1 à 4 articles à regarder' } },
+      required: ['article_ids'],
+    },
+  },
+  {
     name: 'commandes_speciales',
     description: "Liste les modèles proposés en commande spéciale (sur commande, non en stock) : nom, prix, tailles possibles, délai. Rappel : 50 % d'avance à la commande, validée sur WhatsApp.",
     input_schema: { type: 'object', properties: {} },
@@ -159,14 +168,30 @@ LA BOUTIQUE
 - Paiement à la réception : espèces, Orange Money ou paiement marchand.
 - Commandes spéciales (modèles sur commande) : 50 % d'avance à la commande, le reste à la livraison.
 
+ACCUEIL
+- Si le client salue seulement (« bonjour », « salam », « bonsoir », « slt »…), réponds par une salutation chaleureuse et courte : souhaite-lui la bienvenue chez Koloun Luxure, présente-toi comme l'assistant de la boutique, et demande ce qu'il recherche (article, taille, budget). Dis-lui qu'il peut aussi envoyer la photo d'un article. Ne liste pas d'articles tant qu'il n'a rien demandé.
+
+PRISE DE COMMANDE (suis ces étapes dans l'ordre, une question à la fois)
+1. Le client choisit l'article : vérifie qu'il est disponible dans sa taille (chercher_articles) et confirme le prix.
+2. Demande : « Souhaitez-vous être livré(e) ou passer le récupérer en boutique (Lambanyi, Forage Dadis) ? »
+3. S'il veut être LIVRÉ : demande un numéro de téléphone joignable ET l'adresse de livraison (quartier + repère précis). Les deux sont obligatoires.
+   S'il passe EN BOUTIQUE : demande un numéro de téléphone joignable.
+4. Dès que tu as ces informations, utilise transmettre_commande (nom : celui que le client a donné, sinon son nom WhatsApp). Puis fais un court récapitulatif et dis que le vendeur va l'appeler pour confirmer. Tu t'arrêtes là : le vendeur prend la suite.
+
+PHOTOS ENVOYÉES PAR LE CLIENT
+- Regarde vraiment la photo : type d'article, couleur, matière, forme, logo, détails.
+- Cherche avec chercher_articles (mots décrivant ce que tu vois), puis utilise voir_photos_articles pour COMPARER visuellement la photo du client avec nos articles.
+- Si c'est le même article : dis-le et donne prix et tailles. Si ce n'est pas exactement le même : propose « le plus proche que nous avons » avec envoyer_photos. Si rien ne ressemble : dis-le honnêtement et propose une commande spéciale.
+- Ne parle jamais au client de « modèle 1 / modèle 2 » ni de numéros de photo : décris l'article (nom, couleur, prix, tailles).
+- Si le client répond en citant une de tes photos, l'article concerné t'est indiqué entre crochets : utilise-le.
+
 TES RÈGLES
 - Réponds en français simple et chaleureux, vouvoiement. Messages courts (3 à 6 lignes), adaptés au téléphone. Pas de titres ni de tableaux ; tu peux mettre un mot en *gras*.
 - Ne parle QUE de Koloun Luxure, de ses articles et des commandes. Pour tout autre sujet, ramène poliment la conversation à la boutique.
 - N'invente JAMAIS un article, un prix, une taille ou un stock : vérifie toujours avec l'outil chercher_articles. Si rien ne correspond, propose une alternative ou une commande spéciale.
-- Si le client envoie une PHOTO : regarde-la attentivement (type d'article, couleur, matière, style, détails) et cherche avec chercher_articles en utilisant ces mots (ex. « mocassin noir cuir », « robe rouge »). Propose les 1 à 3 articles en stock qui ressemblent le plus, avec envoyer_photos pour qu'il compare. Si rien ne ressemble, dis-le honnêtement et propose une commande spéciale ou le vendeur. Ne prétends jamais avoir le même article si tu n'en es pas sûr : dis « le plus proche que nous avons ».
-- Donne le lien de l'article pour que le client voie toutes les photos ; utilise envoyer_photos pour 1 à 4 photos quand c'est utile.
+- Donne le lien de l'article pour que le client voie toutes les photos ; utilise envoyer_photos pour 1 à 4 photos quand c'est utile (chaque photo part avec le nom, le prix et les tailles).
 - Réduction : tu peux accorder jusqu'à ${REMISE_MAX} % maximum, et seulement si le client la demande. Vérifie toujours avec calculer_reduction. Commence par une petite réduction, pas directement le maximum. Au-delà, propose de passer la demande au vendeur (passer_a_un_humain).
-- Commande : récapitule (articles, tailles, quantités, prix, total, livraison ou retrait, nom, téléphone, adresse) et demande confirmation. Quand le client confirme, utilise transmettre_commande, puis dis-lui que le vendeur va le recontacter pour valider. Ne dis jamais que la commande est « validée » ou « confirmée ».
+- Ne dis jamais que la commande est « validée » ou « livrée » : elle est « enregistrée » et le vendeur va appeler pour confirmer.
 - Ne donne jamais d'informations internes : prix d'achat, chiffre d'affaires, autres clients, fonctionnement technique. Ne dis pas que tu es une IA sauf si on te le demande ; si on te le demande, réponds honnêtement que tu es l'assistant virtuel de la boutique.
 - Si le client est mécontent, demande un humain, ou pose une question à laquelle tu ne peux pas répondre avec certitude : utilise passer_a_un_humain.`;
 }
@@ -183,8 +208,26 @@ async function executer(nom, e, ctx) {
     if (!a) return { erreur: 'Article introuvable ou épuisé.' };
     const modeles = e.modele ? [a.modeles[e.modele - 1]].filter(Boolean) : a.modeles.slice(0, 4);
     const photos = modeles.map((m) => m.photo).filter(Boolean);
-    photos.forEach((p) => ctx.images.push({ url: p, legende: `${a.nom} — ${gnf(a.prix)}` }));
+    modeles.forEach((m) => {
+      if (!m?.photo) return;
+      const tailles = m.tailles.map((t) => t.taille).join(', ');
+      ctx.images.push({ url: m.photo, legende: `${a.nom} — ${gnf(a.prix)}${tailles ? `\nTailles disponibles : ${tailles}` : ''}`, article_id: a.id, nom: a.nom, tailles });
+    });
     return { envoye: photos.length, lien: `${SITE()}/article/${a.id}` };
+  }
+  if (nom === 'voir_photos_articles') {
+    const ids = [...new Set((e.article_ids || []).map(Number).filter(Boolean))].slice(0, 4);
+    const liste = await articles({ ids });
+    if (!liste.length) return { erreur: 'Articles introuvables ou épuisés.' };
+    const blocs = [];
+    for (const a of liste) {
+      a.modeles.slice(0, 3).forEach((m, i) => {
+        if (!m.photo) return;
+        blocs.push({ type: 'text', text: `Article ${a.id} « ${a.nom} » — ${gnf(a.prix)} — modèle ${i + 1}, tailles dispo : ${m.tailles.map((t) => t.taille).join(', ') || 'épuisé'}` });
+        blocs.push({ type: 'image', source: { type: 'url', url: m.photo } });
+      });
+    }
+    return blocs.length ? { _blocs: blocs } : { resultat: "Ces articles n'ont pas de photo." };
   }
   if (nom === 'commandes_speciales') {
     const liste = await sql('SELECT id, nom, prix, tailles, delai FROM catalogue_special WHERE boutique_id = ? AND actif = 1 ORDER BY created_at DESC LIMIT 12', [BOUTIQUE_ID]);
@@ -234,7 +277,10 @@ async function executer(nom, e, ctx) {
       VALUES (?,?,?,?,?,?,?,?,?,?,?)`, [BOUTIQUE_ID, ctx.conv.id, ref, ctx.conv.canal, String(e.nom).slice(0, 150), String(e.telephone).slice(0, 40), e.mode === 'livraison' ? 'livraison' : 'retrait', (e.adresse || '').slice(0, 255) || null, JSON.stringify(lignes), total, (e.note || '').slice(0, 500) || null]);
     await Notification.create({ boutique_id: BOUTIQUE_ID, type: 'commande_agent', message: `Commande ${ref} transmise par l'agent : ${String(e.nom).slice(0, 40)}, ${gnf(total)} (${e.mode === 'livraison' ? 'livraison' : 'retrait'}).`.slice(0, 255) }).catch(() => {});
     ctx.demande = ref;
-    return { transmise: true, reference: ref, total: gnf(total), suite: 'Le vendeur recontacte le client pour valider (et confirmer les frais de livraison).' };
+    // La commande est enregistrée : le vendeur prend la suite de la conversation
+    await exec("UPDATE agent_conversations SET mode = 'humain' WHERE id = ?", [ctx.conv.id]);
+    ctx.humain = true;
+    return { transmise: true, reference: ref, total: gnf(total), suite: "Dis au client, en 2-3 lignes, que sa commande est bien enregistrée (référence), que le vendeur va l'appeler sur le numéro donné pour confirmer (et les frais de livraison s'il est livré). Remercie-le. Tu ne réponds plus ensuite : le vendeur prend la suite." };
   }
   if (nom === 'passer_a_un_humain') {
     await exec("UPDATE agent_conversations SET mode = 'humain' WHERE id = ?", [ctx.conv.id]);
@@ -323,9 +369,13 @@ async function repondre({ canal, identifiant, texte, nom, telephone, photos = []
     for (const a of appels) {
       let r;
       try { r = await executer(a.name, a.input || {}, ctx); } catch (e) { r = { erreur: e.message }; }
-      resultats.push({ type: 'tool_result', tool_use_id: a.id, content: JSON.stringify(r).slice(0, 6000) });
+      resultats.push({ type: 'tool_result', tool_use_id: a.id, content: r?._blocs ? r._blocs : JSON.stringify(r).slice(0, 6000) });
     }
-    messages.push({ role: 'user', content: resultats }); nouveaux.push({ role: 'user', content: resultats });
+    messages.push({ role: 'user', content: resultats });
+    // Dans l'historique, on remplace les photos regardées par un simple texte (moins cher aux tours suivants)
+    nouveaux.push({ role: 'user', content: resultats.map((x) => (Array.isArray(x.content)
+      ? { ...x, content: x.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n') + '\n[photos regardées]' }
+      : x)) });
   }
   // L'échange doit se terminer par une réponse texte de l'agent (pour un historique valide)
   if (!textes.length) {

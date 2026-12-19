@@ -13,6 +13,7 @@
 const crypto = require('crypto');
 const sequelize = require('../config/database');
 const agent = require('../utils/agentKoloun');
+const { Notification } = require('../models');
 
 const SELECT = { type: sequelize.QueryTypes.SELECT };
 const sql = (t, r = []) => sequelize.query(t, { ...SELECT, replacements: r });
@@ -61,10 +62,18 @@ async function appelApi(phoneId, corps) {
   return d;
 }
 
+// Photos envoyées par l'agent : identifiant WhatsApp → article (quand le client cite une photo, on sait laquelle)
+const photosEnvoyees = new Map();
 async function envoyer(phoneId, to, { textes = [], images = [] }) {
   for (const t of textes) await appelApi(phoneId, { to, type: 'text', text: { body: String(t).slice(0, 4000), preview_url: true } });
   for (const im of images.slice(0, 6)) {
-    if (im?.url) await appelApi(phoneId, { to, type: 'image', image: { link: im.url, ...(im.legende ? { caption: String(im.legende).slice(0, 1000) } : {}) } });
+    if (!im?.url) continue;
+    const d = await appelApi(phoneId, { to, type: 'image', image: { link: im.url, ...(im.legende ? { caption: String(im.legende).slice(0, 1000) } : {}) } });
+    const id = d?.messages?.[0]?.id;
+    if (id) {
+      photosEnvoyees.set(id, { article_id: im.article_id, nom: im.nom || String(im.legende || '').split('\n')[0], tailles: im.tailles });
+      if (photosEnvoyees.size > 3000) photosEnvoyees.delete(photosEnvoyees.keys().next().value);
+    }
   }
 }
 
@@ -122,7 +131,7 @@ function texteDuMessage(m) {
     case 'button': return m.button?.text || '';
     case 'interactive': return m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || '';
     case 'image': return m.image?.caption ? `[Photo envoyée] ${m.image.caption}` : '[Le client a envoyé une photo]';
-    case 'audio': return '[Le client a envoyé un message vocal : demande-lui gentiment de l\'écrire]';
+    case 'audio': return ''; // message vocal : l'agent ne répond pas (le vendeur est prévenu)
     case 'video': return '[Le client a envoyé une vidéo]';
     case 'document': return '[Le client a envoyé un document]';
     case 'location': return `[Position envoyée : ${m.location?.name || ''} ${m.location?.address || ''}]`.trim();
@@ -158,7 +167,17 @@ async function peutRepondre(numero, depuis) {
     console.log(`[WhatsApp] ${masque(numero)} : tu lui as répondu il y a ${Math.round((Date.now() - derniere) / 60000)} min, l'agent le laisse à toi`);
     return false;
   }
-  if (conv.mode === 'humain') await exec("UPDATE agent_conversations SET mode = 'ia' WHERE id = ?", [conv.id]); // il reprend la main
+  if (conv.mode === 'humain') {
+    // Conversation passée au vendeur (commande enregistrée, client qui veut un humain…) :
+    // l'agent ne reprend qu'après WHATSAPP_REPRISE_HEURES sans échange de sa part ni du vendeur
+    const [a] = await sql("SELECT created_at FROM agent_messages WHERE conversation_id = ? AND auteur = 'agent' ORDER BY id DESC LIMIT 1", [conv.id]);
+    const derniereActivite = Math.max(derniere, a ? new Date(a.created_at).getTime() : 0);
+    if (Date.now() - derniereActivite < repriseMs) {
+      console.log(`[WhatsApp] ${masque(numero)} : conversation passée au vendeur (commande ou demande), l'agent ne répond pas`);
+      return false;
+    }
+    await exec("UPDATE agent_conversations SET mode = 'ia' WHERE id = ?", [conv.id]); // il reprend la main
+  }
   return true;
 }
 
@@ -191,8 +210,16 @@ function recevoirMessage(m, value) {
   if (dejaVu(m.id)) return;
   const numero = String(m.from || '').replace(/\D/g, '');
   if (!numero) return;
-  const texte = texteDuMessage(m);
+  let texte = texteDuMessage(m);
   console.log(`[WhatsApp] message reçu de ${masque(numero)} (${m.type})`);
+  if (m.type === 'audio') {
+    const qui = value.contacts?.[0]?.profile?.name || `+${numero}`;
+    Notification.create({ boutique_id: agent.BOUTIQUE_ID, type: 'agent_humain', message: `🎤 Message vocal WhatsApp de ${qui} : à écouter sur votre téléphone (l'agent ne répond pas aux vocaux).`.slice(0, 255) }).catch(() => {});
+    return; // aucun traitement par l'agent
+  }
+  // Le client répond en citant une photo envoyée par l'agent
+  const cite = m.context?.id && photosEnvoyees.get(m.context.id);
+  if (cite) texte = `[Le client répond à ta photo de l'article ${cite.article_id || ''} « ${cite.nom} »${cite.tailles ? `, tailles dispo : ${cite.tailles}` : ''}] ${texte}`;
   const nom = value.contacts?.find((c) => c.wa_id === m.from)?.profile?.name || value.contacts?.[0]?.profile?.name || null;
   const phoneId = cfg().phoneId || value.metadata?.phone_number_id;
   const { delaiMs } = cfg();
