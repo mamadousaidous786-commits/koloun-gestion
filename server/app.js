@@ -45,7 +45,8 @@ app.set('trust proxy', 1); // derrière le proxy de Render : adresses https corr
 
 app.use(compression()); // réponses 5 à 10 fois plus légères
 app.use(cors());
-app.use(express.json());
+// rawBody : pour vérifier la signature des messages WhatsApp envoyés par Meta
+app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { if (req.originalUrl.startsWith('/api/whatsapp')) req.rawBody = buf; } }));
 app.use('/api', require('./utils/tachesBoutique').surveillerStock); // taille revenue en stock → clients prévenus
 app.use(express.urlencoded({ extended: true }));
 if (process.env.NODE_ENV !== 'production') app.use(morgan('dev'));
@@ -62,6 +63,7 @@ app.use('/api/push', pushRoutes);
 app.use('/api/livraisons', livraisonRoutes);
 app.use('/api/reservations', reservationRoutes);
 app.use('/api/agent', agentRoutes);
+app.use('/api/whatsapp', require('./routes/whatsappRoutes')); // l'agent IA répond sur WhatsApp (webhook public)
 app.use('/api/chat', chatRoutes);
 app.use('/api/promotions', promotionRoutes);
 app.use('/api/journees', journeeRoutes);
