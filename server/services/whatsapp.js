@@ -105,6 +105,9 @@ const vus = new Set();               // identifiants déjà traités (Meta renvo
 const enAttente = new Map();          // numéro client → { textes, nom, phoneId, depuis, minuteur }
 const derniereReponseVendeur = new Map(); // numéro client → date de la dernière réponse du vendeur
 
+// Dans les journaux on n'écrit que la fin du numéro du client (confidentialité)
+const masque = (n) => `…${String(n || '').slice(-4) || '????'}`;
+
 const dejaVu = (id) => {
   if (!id) return false;
   if (vus.has(id)) return true;
@@ -129,6 +132,8 @@ function texteDuMessage(m) {
 }
 
 async function noterVendeur(numero, texte) {
+  if (!numero) return; // on ne sait pas à quel client : on ne bloque personne
+  console.log(`[WhatsApp] tu as répondu à ${masque(numero)} : l'agent se tait pour ce client seulement (${cfg().repriseMs / 3600000} h)`);
   derniereReponseVendeur.set(numero, Date.now());
   const p = enAttente.get(numero);
   if (p) { clearTimeout(p.minuteur); enAttente.delete(numero); }
@@ -148,8 +153,11 @@ async function peutRepondre(numero, depuis) {
     const [m] = await sql("SELECT created_at FROM agent_messages WHERE conversation_id = ? AND auteur = 'vendeur' ORDER BY id DESC LIMIT 1", [conv.id]);
     if (m) derniere = new Date(m.created_at).getTime();
   }
-  if (derniere >= depuis) return false;                       // le vendeur a répondu pendant l'attente
-  if (derniere && Date.now() - derniere < repriseMs) return false; // le vendeur suit ce client en ce moment
+  if (derniere >= depuis) { console.log(`[WhatsApp] ${masque(numero)} : tu as répondu pendant l'attente, l'agent ne répond pas`); return false; }
+  if (derniere && Date.now() - derniere < repriseMs) { // le vendeur suit ce client en ce moment
+    console.log(`[WhatsApp] ${masque(numero)} : tu lui as répondu il y a ${Math.round((Date.now() - derniere) / 60000)} min, l'agent le laisse à toi`);
+    return false;
+  }
   if (conv.mode === 'humain') await exec("UPDATE agent_conversations SET mode = 'ia' WHERE id = ?", [conv.id]); // il reprend la main
   return true;
 }
@@ -169,7 +177,11 @@ async function traiter(numero) {
     }
     const photos = (await Promise.all((p.photos || []).slice(0, 3).map((m) => telechargerPhoto(m, p.phoneId)))).filter(Boolean);
     const r = await agent.repondre({ canal: 'whatsapp', identifiant: numero, texte: photos.length ? texte.replace(/\[Le client a envoyé une photo\]\n?/g, '').replace(/\[Photo envoyée\] /g, '').trim() : texte, nom: p.nom, telephone: `+${numero}`, photos });
-    if (r.textes?.length || r.images?.length) await envoyer(p.phoneId, numero, r);
+    if (r.mode === 'humain' && !r.textes?.length) console.log(`[WhatsApp] ${masque(numero)} : conversation passée au vendeur dans Gestion, l'agent ne répond pas`);
+    if (r.textes?.length || r.images?.length) {
+      await envoyer(p.phoneId, numero, r);
+      console.log(`[WhatsApp] ${masque(numero)} : l'agent a répondu (${r.textes.length} message(s), ${r.images?.length || 0} photo(s))`);
+    }
   } catch (e) {
     console.warn('[WhatsApp] réponse de l\'agent impossible :', e.message);
   }
@@ -180,6 +192,7 @@ function recevoirMessage(m, value) {
   const numero = String(m.from || '').replace(/\D/g, '');
   if (!numero) return;
   const texte = texteDuMessage(m);
+  console.log(`[WhatsApp] message reçu de ${masque(numero)} (${m.type})`);
   const nom = value.contacts?.find((c) => c.wa_id === m.from)?.profile?.name || value.contacts?.[0]?.profile?.name || null;
   const phoneId = cfg().phoneId || value.metadata?.phone_number_id;
   const { delaiMs } = cfg();
@@ -207,7 +220,9 @@ exports.recevoir = (req, res) => {
           // Réponse envoyée par le vendeur depuis l'application WhatsApp Business du téléphone
           for (const e of v.message_echoes || []) {
             if (dejaVu(e.id)) continue;
-            noterVendeur(String(e.to || '').replace(/\D/g, ''), e.text?.body || '').catch(() => {});
+            const client = String(e.to || e.recipient_id || '').replace(/\D/g, '');
+            if (!client) console.warn('[WhatsApp] réponse du vendeur sans numéro de client :', Object.keys(e).join(','));
+            noterVendeur(client, e.text?.body || '').catch(() => {});
           }
         }
       }
