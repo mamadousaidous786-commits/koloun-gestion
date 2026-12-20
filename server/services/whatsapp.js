@@ -140,8 +140,34 @@ function texteDuMessage(m) {
   }
 }
 
+// Messages AUTOMATIQUES envoyés depuis ton numéro (salutation des publicités Meta, message d'absence, de bienvenue…) :
+// ce ne sont pas des réponses du vendeur, l'agent ne doit pas se taire pour autant.
+const normaliser = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+const AUTO_CONNUS = [
+  'Bonjour ! Dites-nous comment nous pouvons vous aider.',
+  'Hello! How can we help you?',
+  'Bonjour ! Comment pouvons-nous vous aider ?',
+  ...String(process.env.WHATSAPP_MESSAGES_AUTO || '').split('|'),
+].map(normaliser).filter(Boolean);
+const textesEchos = new Map(); // texte normalisé → numéros de clients qui l'ont reçu (détection des messages répétés)
+function estAutomatique(texte, numero) {
+  const n = normaliser(texte);
+  if (!n) return true; // pas de texte (autocollant, réaction…) : on ne compte pas
+  if (AUTO_CONNUS.some((a) => n === a || (a.length > 20 && n.startsWith(a)))) return true;
+  // Le même texte envoyé à 3 clients différents en 24 h = un message automatique (ou un copier-coller de bienvenue)
+  const vu = textesEchos.get(n) || { numeros: new Set(), depuis: Date.now() };
+  if (Date.now() - vu.depuis > 86400000) { vu.numeros.clear(); vu.depuis = Date.now(); }
+  vu.numeros.add(numero); textesEchos.set(n, vu);
+  if (textesEchos.size > 500) textesEchos.delete(textesEchos.keys().next().value);
+  return vu.numeros.size >= 3;
+}
+
 async function noterVendeur(numero, texte) {
   if (!numero) return; // on ne sait pas à quel client : on ne bloque personne
+  if (estAutomatique(texte, numero)) {
+    console.log(`[WhatsApp] message automatique vers ${masque(numero)} (salutation de pub, absence…) : l'agent continue de répondre`);
+    return;
+  }
   console.log(`[WhatsApp] tu as répondu à ${masque(numero)} : l'agent se tait pour ce client seulement (${cfg().repriseMs / 3600000} h)`);
   derniereReponseVendeur.set(numero, Date.now());
   const p = enAttente.get(numero);
