@@ -83,7 +83,7 @@ async function telechargerPhoto(media, phoneId) {
   const { jeton, api } = cfg();
   const entetes = { Authorization: `Bearer ${jeton}` };
   const lire = async (url) => {
-    const r = await fetch(url, { headers: entetes, signal: AbortSignal.timeout(20000) });
+    const r = await fetch(url, { headers: media.publique ? {} : entetes, signal: AbortSignal.timeout(20000) });
     if (!r.ok) throw new Error(`${r.status}`);
     const type = (r.headers.get('content-type') || media.mime_type || 'image/jpeg').split(';')[0].trim();
     if (!type.startsWith('image/')) throw new Error(`pas une image (${type})`);
@@ -196,6 +196,7 @@ async function traiter(numero) {
     }
     const photos = (await Promise.all((p.photos || []).slice(0, 3).map((m) => telechargerPhoto(m, p.phoneId)))).filter(Boolean);
     const r = await agent.repondre({ canal: 'whatsapp', identifiant: numero, texte: photos.length ? texte.replace(/\[Le client a envoyé une photo\]\n?/g, '').replace(/\[Photo envoyée\] /g, '').trim() : texte, nom: p.nom, telephone: `+${numero}`, photos });
+    if (r.mode === 'arret') console.log(`[WhatsApp] ${masque(numero)} : agent désactivé dans Gestion, pas de réponse`);
     if (r.mode === 'humain' && !r.textes?.length) console.log(`[WhatsApp] ${masque(numero)} : conversation passée au vendeur dans Gestion, l'agent ne répond pas`);
     if (r.textes?.length || r.images?.length) {
       await envoyer(p.phoneId, numero, r);
@@ -218,6 +219,13 @@ function recevoirMessage(m, value) {
     return; // aucun traitement par l'agent
   }
   // Le client répond en citant une photo envoyée par l'agent
+  // Le client arrive d'une PUBLICITÉ Facebook/Instagram (« Envoyer un message WhatsApp ») : l'agent voit la pub
+  const pub = m.referral;
+  if (pub) {
+    const desc = [pub.headline, pub.body].filter(Boolean).join(' — ').slice(0, 300);
+    texte = `[Le client vient de ta publicité${desc ? ` : « ${desc} »` : ''}. La photo de la pub est jointe : c'est de cet article qu'il parle.] ${texte}`;
+    console.log(`[WhatsApp] ${masque(numero)} vient d'une publicité (${pub.source_type || 'pub'})`);
+  }
   const cite = m.context?.id && photosEnvoyees.get(m.context.id);
   if (cite) texte = `[Le client répond à ta photo de l'article ${cite.article_id || ''} « ${cite.nom} »${cite.tailles ? `, tailles dispo : ${cite.tailles}` : ''}] ${texte}`;
   const nom = value.contacts?.find((c) => c.wa_id === m.from)?.profile?.name || value.contacts?.[0]?.profile?.name || null;
@@ -227,6 +235,8 @@ function recevoirMessage(m, value) {
   if (!p) { p = { textes: [], photos: [], nom, phoneId, depuis: Date.now() }; enAttente.set(numero, p); }
   p.textes.push(texte);
   if (m.type === 'image' && (m.image?.id || m.image?.url)) p.photos.push(m.image);
+  const imagePub = pub && (pub.image_url || pub.thumbnail_url);
+  if (imagePub) p.photos.push({ url: imagePub, mime_type: 'image/jpeg', publique: true });
   // Un nouveau message relance l'attente : l'agent répond une fois au groupe de messages
   clearTimeout(p.minuteur);
   // Une photo arrive souvent avec un texte juste après : on attend 4 s minimum pour tout regrouper

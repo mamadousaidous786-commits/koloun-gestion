@@ -27,6 +27,30 @@ const SITE = () => (process.env.BOUTIQUE_URL || 'https://www.kolounluxure.com').
 const API_PUBLIQUE = () => (process.env.API_PUBLIQUE_URL || 'https://koloun-gestion-1.onrender.com').replace(/\/$/, '');
 
 const actif = () => !!process.env.ANTHROPIC_API_KEY;
+
+// Interrupteur « Agent activé / désactivé » (bouton dans Gestion → Agent IA). Désactivé : l'agent ne répond à personne.
+let reglageCache = { allume: true, lu: 0 };
+async function tableReglages() {
+  await exec('CREATE TABLE IF NOT EXISTS agent_reglages (cle VARCHAR(50) PRIMARY KEY, valeur VARCHAR(255) NULL, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)');
+}
+async function estAllume() {
+  if (Date.now() - reglageCache.lu < 15000) return reglageCache.allume;
+  try {
+    await tableReglages();
+    const [r] = await sql("SELECT valeur FROM agent_reglages WHERE cle = 'allume'");
+    reglageCache = { allume: !r || r.valeur !== '0', lu: Date.now() };
+  } catch { reglageCache = { allume: true, lu: Date.now() }; }
+  return reglageCache.allume;
+}
+async function allumer(oui) {
+  await tableReglages();
+  await exec("INSERT INTO agent_reglages (cle, valeur) VALUES ('allume', ?) ON DUPLICATE KEY UPDATE valeur = VALUES(valeur)", [oui ? '1' : '0']);
+  reglageCache = { allume: !!oui, lu: Date.now() };
+  return !!oui;
+}
+
+// Miniature légère d'une photo (Cloudinary) : l'IA voit tout le stock pour presque rien
+const miniature = (url) => (url && /res\.cloudinary\.com\/.+\/upload\//.test(url) ? url.replace('/upload/', '/upload/c_pad,w_320,h_320,b_white,q_auto,f_jpg/') : url);
 const nombre = (v) => Math.round(Number(v || 0));
 const gnf = (n) => `${nombre(n).toLocaleString('fr-FR').replace(/ | /g, ' ')} GNF`;
 const image = (c) => (!c ? null : /^https?:\/\//.test(c) ? c : `${API_PUBLIQUE()}${c.startsWith('/') ? '' : '/'}${c}`);
@@ -39,7 +63,11 @@ async function articles({ recherche, categorie, taille, prix_max, ids } = {}) {
   if (recherche) {
     const mots = String(recherche).toLowerCase().split(/\s+/).filter((m) => m.length > 1).slice(0, 5)
       .map((m) => (m.length > 3 ? m.replace(/(s|x)$/, '') : m)); // « baskets » trouve « Basket »
-    mots.forEach((m) => { filtre += ' AND (LOWER(p.nom) LIKE ? OR LOWER(COALESCE(p.description,\'\')) LIKE ? OR LOWER(COALESCE(p.categorie,\'\')) LIKE ?)'; r.push(`%${m}%`, `%${m}%`, `%${m}%`); });
+    // Il suffit qu'UN mot corresponde (« survêtement noir nocta » trouve « Nike & Nocta ») ; on classe ensuite par pertinence
+    if (mots.length) {
+      filtre += ` AND (${mots.map(() => "(LOWER(p.nom) LIKE ? OR LOWER(COALESCE(p.description,'')) LIKE ? OR LOWER(COALESCE(p.categorie,'')) LIKE ?)").join(' OR ')})`;
+      mots.forEach((m) => r.push(`%${m}%`, `%${m}%`, `%${m}%`));
+    }
   }
   if (categorie) { filtre += ' AND LOWER(p.categorie) LIKE ?'; r.push(`%${String(categorie).toLowerCase()}%`); }
   if (prix_max) { filtre += ' AND p.prix_normal <= ?'; r.push(Number(prix_max)); }
@@ -61,7 +89,27 @@ async function articles({ recherche, categorie, taille, prix_max, ids } = {}) {
   }
   let liste = [...parId.values()].filter((a) => a.modeles.some((m) => m.tailles.length));
   if (taille) liste = liste.filter((a) => a.modeles.some((m) => m.tailles.some((t) => String(t.taille).toLowerCase() === String(taille).toLowerCase())));
+  if (recherche) {
+    const mots = String(recherche).toLowerCase().split(/\s+/).filter((m) => m.length > 1).map((m) => (m.length > 3 ? m.replace(/(s|x)$/, '') : m));
+    const score = (a) => mots.reduce((s, m) => s + (a.nom.toLowerCase().includes(m) ? 3 : 0) + ((a.categorie || '').toLowerCase().includes(m) ? 2 : 0) + (a.description.toLowerCase().includes(m) ? 1 : 0), 0);
+    liste.sort((x, y) => score(y) - score(x));
+  }
   return require('./promotions').appliquer(BOUTIQUE_ID, liste); // prix promo en cours (ex. : Black Friday)
+}
+
+// Toutes les photos du stock (une par modèle), en miniatures légendées — 90 au maximum
+async function blocsCatalogue(categorie) {
+  const liste = await articles(categorie ? { categorie } : {});
+  const blocs = [];
+  for (const a of liste) {
+    for (const m of a.modeles) {
+      if (!m.photo || !m.tailles.length || blocs.length >= 180) continue;
+      blocs.push({ type: 'text', text: `Article ${a.id} « ${a.nom} » — ${gnf(a.prix)} — tailles : ${m.tailles.map((t) => t.taille).join(', ')}` });
+      blocs.push({ type: 'image', source: { type: 'url', url: miniature(m.photo) } });
+    }
+  }
+  if (!blocs.length) blocs.push({ type: 'text', text: 'Aucune photo de stock disponible.' });
+  return blocs;
 }
 
 const resumeArticle = (a) => ({
@@ -69,7 +117,7 @@ const resumeArticle = (a) => ({
   nom: a.nom,
   prix: gnf(a.prix),
   ...(a.promo ? { prix_avant_promo: gnf(a.prix_avant), promotion: `${a.promo.nom} -${a.promo.pourcentage} % jusqu'au ${new Date(a.promo.fin).toLocaleDateString('fr-FR')}` } : {}),
-  prix_minimum_negociable: gnf(a.promo ? a.prix : prixPlancher(a.prix)), // en promotion : pas de réduction en plus
+  prix_minimum_negociable: gnf(prixPlancher(a.prix)), // jamais en dessous (vérifié par le serveur)
   categorie: a.categorie || undefined,
   modeles: a.modeles.map((m, i) => ({ modele: i + 1, tailles_disponibles: m.tailles.map((t) => `${t.taille} (${t.stock})`).join(', ') || 'épuisé' })),
   lien: `${SITE()}/article/${a.id}`,
@@ -98,6 +146,11 @@ const OUTILS = [
       properties: { article_id: { type: 'integer' }, modele: { type: 'integer', description: 'Numéro du modèle (1, 2…) pour une seule photo' } },
       required: ['article_id'],
     },
+  },
+  {
+    name: 'catalogue_visuel',
+    description: "Te MONTRE (à toi seul) les photos de TOUS les articles en stock, en miniatures, avec leur numéro, nom, prix et tailles. Indispensable pour reconnaître un article à partir d'une photo envoyée par le client ou d'une publicité. Filtre facultatif par catégorie.",
+    input_schema: { type: 'object', properties: { categorie: { type: 'string' } } },
   },
   {
     name: 'voir_photos_articles',
@@ -152,7 +205,7 @@ const OUTILS = [
   },
   {
     name: 'passer_a_un_humain',
-    description: "Passe la conversation au vendeur : le client le demande, il est mécontent, il veut plus de " + REMISE_MAX + " % de réduction, ou tu ne sais pas répondre. Tu ne réponds plus ensuite dans cette conversation.",
+    description: "Passe la conversation au vendeur, UNIQUEMENT si le client demande à parler à quelqu'un, s'il est mécontent, ou pour une question hors boutique. Pas pour une négociation de prix (tu la gères toi-même). Tu ne réponds plus ensuite dans cette conversation.",
     input_schema: { type: 'object', properties: { raison: { type: 'string' } }, required: ['raison'] },
   },
 ];
@@ -179,9 +232,10 @@ PRISE DE COMMANDE (suis ces étapes dans l'ordre, une question à la fois)
 4. Dès que tu as ces informations, utilise transmettre_commande (nom : celui que le client a donné, sinon son nom WhatsApp). Puis fais un court récapitulatif et dis que le vendeur va l'appeler pour confirmer. Tu t'arrêtes là : le vendeur prend la suite.
 
 PHOTOS ENVOYÉES PAR LE CLIENT
-- Regarde vraiment la photo : type d'article, couleur, matière, forme, logo, détails.
-- Cherche avec chercher_articles (mots décrivant ce que tu vois), puis utilise voir_photos_articles pour COMPARER visuellement la photo du client avec nos articles.
-- Si c'est le même article : dis-le et donne prix et tailles. Si ce n'est pas exactement le même : propose « le plus proche que nous avons » avec envoyer_photos. Si rien ne ressemble : dis-le honnêtement et propose une commande spéciale.
+- Les photos de TOUT notre stock te sont jointes en miniatures, avec numéro d'article, nom, prix et tailles. Compare la photo du client à CHACUNE (forme, couleur, logo, motifs, bandes, capuche…). Les noms de nos articles sont souvent courts (ex. « Nike & Nocta ») : fie-toi aux PHOTOS, pas aux noms.
+- Si tu trouves le même article : dis « Oui, nous l'avons ! », donne le prix, les tailles disponibles et le lien. Ne dis JAMAIS qu'un article n'est pas disponible sans avoir regardé toutes les photos du stock (au besoin catalogue_visuel).
+- Si ce n'est pas exactement le même : propose « le plus proche que nous avons » avec envoyer_photos. Si rien ne ressemble : dis-le honnêtement et propose une commande spéciale.
+- Si le client vient d'une PUBLICITÉ (indiqué entre crochets, avec la photo de la pub) : il parle de l'article de la pub ; retrouve-le dans le stock de la même façon et réponds directement à sa question (taille, prix…).
 - Ne parle jamais au client de « modèle 1 / modèle 2 » ni de numéros de photo : décris l'article (nom, couleur, prix, tailles).
 - Si le client répond en citant une de tes photos, l'article concerné t'est indiqué entre crochets : utilise-le.
 
@@ -190,10 +244,10 @@ TES RÈGLES
 - Ne parle QUE de Koloun Luxure, de ses articles et des commandes. Pour tout autre sujet, ramène poliment la conversation à la boutique.
 - N'invente JAMAIS un article, un prix, une taille ou un stock : vérifie toujours avec l'outil chercher_articles. Si rien ne correspond, propose une alternative ou une commande spéciale.
 - Donne le lien de l'article pour que le client voie toutes les photos ; utilise envoyer_photos pour 1 à 4 photos quand c'est utile (chaque photo part avec le nom, le prix et les tailles).
-- Réduction : tu peux accorder jusqu'à ${REMISE_MAX} % maximum, et seulement si le client la demande. Vérifie toujours avec calculer_reduction. Commence par une petite réduction, pas directement le maximum. Au-delà, propose de passer la demande au vendeur (passer_a_un_humain).
+- NÉGOCIATION : tu as le droit de négocier toi-même, jusqu'à ${REMISE_MAX} % maximum (même sur un article en promotion). Le client demande « le dernier prix », « vous laissez à combien » : propose d'abord une petite baisse (environ 3 à 5 %, arrondie au millier), et s'il insiste, descends jusqu'au prix minimum (prix_minimum_negociable). Vérifie chaque prix avec calculer_reduction avant de l'annoncer. S'il veut encore moins, dis gentiment que c'est le dernier prix possible et invite-le à commander. Ne passe PAS la main au vendeur pour une négociation, sauf si le client exige de parler à quelqu'un.
 - Ne dis jamais que la commande est « validée » ou « livrée » : elle est « enregistrée » et le vendeur va appeler pour confirmer.
 - Ne donne jamais d'informations internes : prix d'achat, chiffre d'affaires, autres clients, fonctionnement technique. Ne dis pas que tu es une IA sauf si on te le demande ; si on te le demande, réponds honnêtement que tu es l'assistant virtuel de la boutique.
-- Si le client est mécontent, demande un humain, ou pose une question à laquelle tu ne peux pas répondre avec certitude : utilise passer_a_un_humain.`;
+- Si le client est mécontent, demande explicitement un humain, ou pose une question hors boutique à laquelle tu ne peux pas répondre : utilise passer_a_un_humain. Dans tous les autres cas, c'est toi qui réponds.`;
 }
 
 // ---------------------------------------------------------------- Exécution des outils
@@ -215,16 +269,17 @@ async function executer(nom, e, ctx) {
     });
     return { envoye: photos.length, lien: `${SITE()}/article/${a.id}` };
   }
+  if (nom === 'catalogue_visuel') return { _blocs: await blocsCatalogue(e.categorie) };
   if (nom === 'voir_photos_articles') {
     const ids = [...new Set((e.article_ids || []).map(Number).filter(Boolean))].slice(0, 4);
     const liste = await articles({ ids });
     if (!liste.length) return { erreur: 'Articles introuvables ou épuisés.' };
     const blocs = [];
     for (const a of liste) {
-      a.modeles.slice(0, 3).forEach((m, i) => {
+      a.modeles.slice(0, 8).forEach((m, i) => {
         if (!m.photo) return;
         blocs.push({ type: 'text', text: `Article ${a.id} « ${a.nom} » — ${gnf(a.prix)} — modèle ${i + 1}, tailles dispo : ${m.tailles.map((t) => t.taille).join(', ') || 'épuisé'}` });
-        blocs.push({ type: 'image', source: { type: 'url', url: m.photo } });
+        blocs.push({ type: 'image', source: { type: 'url', url: miniature(m.photo) } });
       });
     }
     return blocs.length ? { _blocs: blocs } : { resultat: "Ces articles n'ont pas de photo." };
@@ -250,7 +305,7 @@ async function executer(nom, e, ctx) {
   if (nom === 'calculer_reduction') {
     const [a] = await articles({ ids: [e.article_id] });
     if (!a) return { erreur: 'Article introuvable ou épuisé.' };
-    const min = a.promo ? a.prix : prixPlancher(a.prix); const propose = nombre(e.prix_propose); // en promotion : pas de réduction en plus
+    const min = prixPlancher(a.prix); const propose = nombre(e.prix_propose);
     return propose >= min
       ? { accepte: true, prix_normal: gnf(a.prix), prix_accorde: gnf(propose), reduction: `${Math.round((1 - propose / a.prix) * 100)} %` }
       : { accepte: false, prix_normal: gnf(a.prix), prix_minimum: gnf(min), message: `En dessous de ${gnf(min)}, il faut l'accord du vendeur.` };
@@ -333,6 +388,7 @@ async function repondre({ canal, identifiant, texte, nom, telephone, photos = []
   const conv = await conversation(canal, identifiant, { nom, telephone });
   await exec("INSERT INTO agent_messages (conversation_id, auteur, texte) VALUES (?, 'client', ?)", [conv.id, String(texte).slice(0, 4000)]);
   if (conv.mode === 'humain') return { textes: [], images: [], mode: 'humain' }; // le vendeur a la main : l'agent se tait
+  if (!(await estAllume())) return { textes: [], images: [], mode: 'arret' };     // agent désactivé dans Gestion
 
   const sortie = async (textes, images = [], extra = {}) => {
     for (const t of textes) await exec("INSERT INTO agent_messages (conversation_id, auteur, texte, images) VALUES (?, 'agent', ?, ?)", [conv.id, t, null]);
@@ -349,14 +405,32 @@ async function repondre({ canal, identifiant, texte, nom, telephone, photos = []
 
   const nouveaux = [{ role: 'user', content: String(texte).slice(0, 4000) }];
   // L'IA voit les photos maintenant ; dans l'historique on garde seulement le texte (moins cher, base légère)
-  const premier = photos.length
-    ? { role: 'user', content: [...photos.map((ph) => ({ type: 'image', source: { type: 'base64', media_type: ph.media_type, data: ph.data } })), { type: 'text', text: String(texte).slice(0, 4000) }] }
-    : nouveaux[0];
+  // Photo du client : on lui joint directement tout le stock en miniatures pour qu'il compare (pas de devinette)
+  let catalogue = [];
+  if (photos.length) { try { catalogue = await blocsCatalogue(); } catch { catalogue = []; } }
+  const construirePremier = (avecCatalogue) => (photos.length
+    ? { role: 'user', content: [
+      ...photos.map((ph) => ({ type: 'image', source: { type: 'base64', media_type: ph.media_type, data: ph.data } })),
+      { type: 'text', text: String(texte).slice(0, 4000) },
+      ...(avecCatalogue && catalogue.length ? [{ type: 'text', text: "[Pour toi seul : voici TOUT notre stock en photos. Compare la/les photo(s) du client avec ces photos (forme, couleur, logo, motifs) et trouve l'article identique ou le plus proche.]" }, ...catalogue] : []),
+    ] }
+    : nouveaux[0]);
+  let premier = construirePremier(true);
   const messages = [...await historique(conv.id), premier];
   const ctx = { conv, images: [] };
   let entree = 0; let sortieJetons = 0; let textes = [];
   for (let tour = 0; tour < 6; tour += 1) {
-    const d = await appelerModele({ model: MODELE, max_tokens: 700, system: consignes(conv), tools: OUTILS, messages });
+    let d;
+    try {
+      d = await appelerModele({ model: MODELE, max_tokens: 700, system: consignes(conv), tools: OUTILS, messages });
+    } catch (err) {
+      // Une photo du stock n'a pas pu être lue par l'IA : on réessaie sans le catalogue joint
+      if (tour === 0 && catalogue.length && /image/i.test(err.message)) {
+        console.warn('[Agent] catalogue photo refusé, nouvel essai sans :', err.message);
+        catalogue = []; premier = construirePremier(false); messages[messages.length - 1] = premier;
+        d = await appelerModele({ model: MODELE, max_tokens: 700, system: consignes(conv), tools: OUTILS, messages });
+      } else throw err;
+    }
     entree += d.usage?.input_tokens || 0; sortieJetons += d.usage?.output_tokens || 0;
     const contenu = d.content || [];
     messages.push({ role: 'assistant', content: contenu }); nouveaux.push({ role: 'assistant', content: contenu });
@@ -388,4 +462,4 @@ async function repondre({ canal, identifiant, texte, nom, telephone, photos = []
   return sortie(textes, ctx.images, { humain: ctx.humain, demande: ctx.demande });
 }
 
-module.exports = { repondre, conversation, depenseDuMois, actif, REMISE_MAX, BUDGET_MOIS, MODELE, OUTILS, executer, consignes, BOUTIQUE_ID };
+module.exports = { repondre, conversation, depenseDuMois, actif, estAllume, allumer, REMISE_MAX, BUDGET_MOIS, MODELE, OUTILS, executer, consignes, BOUTIQUE_ID };

@@ -12,7 +12,15 @@ exports.etat = async (req, res) => {
   try {
     const depense = await agent.depenseDuMois();
     const [n] = await sql("SELECT COUNT(*) AS n FROM agent_demandes WHERE boutique_id = ? AND statut = 'nouvelle'", [agent.BOUTIQUE_ID]);
-    res.json({ actif: agent.actif(), modele: agent.MODELE, remise_max: agent.REMISE_MAX, budget_mois: agent.BUDGET_MOIS, depense_mois: Math.round(depense.dollars * 100) / 100, reponses_mois: depense.reponses, demandes_nouvelles: Number(n.n) });
+    res.json({ actif: agent.actif(), allume: await agent.estAllume(), modele: agent.MODELE, remise_max: agent.REMISE_MAX, budget_mois: agent.BUDGET_MOIS, depense_mois: Math.round(depense.dollars * 100) / 100, reponses_mois: depense.reponses, demandes_nouvelles: Number(n.n) });
+  } catch (e) { erreur(res, e); }
+};
+
+// PUT /api/agent/allume { allume: true|false } — bouton Activer / Désactiver l'agent (WhatsApp, boutique en ligne)
+exports.allumer = async (req, res) => {
+  try {
+    const allume = await agent.allumer(req.body.allume !== false && req.body.allume !== 'false' && req.body.allume !== 0);
+    res.json({ allume, message: allume ? "L'agent répond de nouveau aux clients." : "L'agent est désactivé : il ne répond plus aux clients." });
   } catch (e) { erreur(res, e); }
 };
 
@@ -22,6 +30,7 @@ exports.tester = async (req, res) => {
     const texte = String(req.body.texte || '').trim();
     if (!texte) return res.status(400).json({ message: 'Écrivez un message.' });
     const session = String(req.body.session || 'defaut').replace(/[^a-z0-9-]/gi, '').slice(0, 40);
+    if (!(await agent.estAllume())) return res.json({ textes: ["(L'agent est désactivé : il ne répond pas aux clients. Activez-le pour le tester.)"], images: [], mode: 'arret' });
     const r = await agent.repondre({ canal: 'test', identifiant: `gestion-${req.utilisateur.id}-${session}`, texte, nom: req.body.nom || null });
     res.json(r);
   } catch (e) { erreur(res, e, "L'agent n'a pas pu répondre."); }
