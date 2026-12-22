@@ -296,8 +296,10 @@ function recevoirMessage(m, value) {
   if (imagePub) p.photos.push({ url: imagePub, mime_type: 'image/jpeg', publique: true });
   // Un nouveau message relance l'attente : l'agent répond une fois au groupe de messages
   clearTimeout(p.minuteur);
-  // Une photo arrive souvent avec un texte juste après : on attend 4 s minimum pour tout regrouper
-  p.minuteur = setTimeout(() => traiter(numero), Math.max(delaiMs, 4000));
+  // Les clients envoient souvent une photo puis tapent la taille juste après (« 43 ») :
+  // on attend un peu pour tout lire d'un coup (12 s après une photo, 6 s sinon ; chaque nouveau message relance l'attente)
+  const attente = p.photos.length ? Number(process.env.WHATSAPP_ATTENTE_PHOTO_S || 12) * 1000 : Number(process.env.WHATSAPP_ATTENTE_S || 6) * 1000;
+  p.minuteur = setTimeout(() => traiter(numero), Math.max(delaiMs, attente));
 }
 
 // POST /api/whatsapp/webhook
