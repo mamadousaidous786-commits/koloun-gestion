@@ -226,6 +226,10 @@ LA BOUTIQUE
 - Paiement à la réception : espèces, Orange Money ou paiement marchand.
 - Commandes spéciales (modèles sur commande) : 50 % d'avance à la commande, le reste à la livraison.
 
+PLUSIEURS MESSAGES OU PHOTOS D'UN COUP
+- Le client envoie souvent plusieurs messages ou photos à la suite : tu les reçois ensemble. Réponds à TOUT en un seul message (ex. une ligne par article : couleur, prix, tailles). Fais tes recherches rapidement (une ou deux, pas plus) puis réponds.
+- Ne dis jamais « je vais vérifier » ou « je reviens vers vous » : vérifie tout de suite avec tes outils, puis réponds.
+
 ACCUEIL
 - Si le client salue seulement (« bonjour », « salam », « bonsoir », « slt »…), réponds par une salutation chaleureuse et courte : souhaite-lui la bienvenue chez Koloun Luxure, présente-toi comme l'assistant de la boutique, et demande ce qu'il recherche (article, taille, budget). Dis-lui qu'il peut aussi envoyer la photo d'un article. Ne liste pas d'articles tant qu'il n'a rien demandé.
 
@@ -427,16 +431,25 @@ async function repondre({ canal, identifiant, texte, nom, telephone, photos = []
   const messages = [...await historique(conv.id), premier];
   const ctx = { conv, images: [] };
   let entree = 0; let sortieJetons = 0; let textes = [];
-  for (let tour = 0; tour < 6; tour += 1) {
+  const TOURS = 8;
+  for (let tour = 0; tour < TOURS; tour += 1) {
+    // Dernier tour : plus d'outils, l'agent DOIT écrire sa réponse au client (jamais de « je vérifie » sans suite)
+    const dernier = tour === TOURS - 1;
+    const demande = { model: MODELE, max_tokens: 1200, system: consignes(conv), tools: OUTILS, messages, ...(dernier ? { tool_choice: { type: 'none' } } : {}) };
     let d;
     try {
-      d = await appelerModele({ model: MODELE, max_tokens: 700, system: consignes(conv), tools: OUTILS, messages });
+      d = await appelerModele(demande);
     } catch (err) {
       // Une photo du stock n'a pas pu être lue par l'IA : on réessaie sans le catalogue joint
       if (tour === 0 && catalogue.length && /image/i.test(err.message)) {
         console.warn('[Agent] catalogue photo refusé, nouvel essai sans :', err.message);
         catalogue = []; premier = construirePremier(false); messages[messages.length - 1] = premier;
-        d = await appelerModele({ model: MODELE, max_tokens: 700, system: consignes(conv), tools: OUTILS, messages });
+        d = await appelerModele({ ...demande, messages });
+      } else if (tour === 0 && messages.length > 1 && err.code === 400) {
+        // Historique abîmé (rare) : on repart de ce seul message plutôt que de laisser le client sans réponse
+        console.warn('[Agent] historique refusé, nouvel essai sans historique :', err.message);
+        messages.splice(0, messages.length, premier);
+        d = await appelerModele({ ...demande, messages });
       } else throw err;
     }
     entree += d.usage?.input_tokens || 0; sortieJetons += d.usage?.output_tokens || 0;
@@ -461,7 +474,7 @@ async function repondre({ canal, identifiant, texte, nom, telephone, photos = []
   }
   // L'échange doit se terminer par une réponse texte de l'agent (pour un historique valide)
   if (!textes.length) {
-    textes = [ctx.humain ? MESSAGE_ATTENTE : 'Je vérifie et je reviens vers vous très vite.'];
+    textes = [ctx.humain ? MESSAGE_ATTENTE : (ctx.images.length ? 'Voici ce que nous avons qui correspond 👇 Dites-moi la taille qu\'il vous faut.' : 'Pouvez-vous me préciser l\'article (ou m\'envoyer sa photo) et la taille qu\'il vous faut ?')];
     nouveaux.push({ role: 'assistant', content: [{ type: 'text', text: textes[0] }] });
   }
   const cout = (entree * PRIX_ENTREE + sortieJetons * PRIX_SORTIE) / 1e6;

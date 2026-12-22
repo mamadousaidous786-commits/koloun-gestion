@@ -48,6 +48,24 @@ function signatureValide(req) {
 }
 
 // ---------------------------------------------------------------- Envoi
+// Ce que L'AGENT envoie : WhatsApp peut en renvoyer une copie (« echo ») — ce n'est pas une réponse du vendeur
+const envoisAgent = new Map(); // identifiant du message → date
+const textesAgent = new Map(); // numéro client → [{ texte normalisé, date }]
+function noterEnvoiAgent(id, to, texte) {
+  if (id) { envoisAgent.set(id, Date.now()); if (envoisAgent.size > 5000) envoisAgent.delete(envoisAgent.keys().next().value); }
+  if (to && texte) {
+    const l = (textesAgent.get(to) || []).filter((x) => Date.now() - x.date < 3600000);
+    l.push({ t: normaliser(texte), date: Date.now() }); textesAgent.set(to, l.slice(-20));
+  }
+}
+function estEnvoiAgent(e, numero) {
+  if (e.id && envoisAgent.has(e.id)) return true;
+  const corps = e.text?.body || e.image?.caption || '';
+  const n = normaliser(corps);
+  if (!n && (e.type === 'image' || e.image)) return (textesAgent.get(numero) || []).length > 0 && Date.now() - textesAgent.get(numero).at(-1).date < 120000;
+  return !!n && (textesAgent.get(numero) || []).some((x) => x.t === n);
+}
+
 async function appelApi(phoneId, corps) {
   const { jeton, api } = cfg();
   if (!jeton || !phoneId) throw new Error('WHATSAPP_TOKEN ou numéro WhatsApp manquant');
@@ -65,11 +83,19 @@ async function appelApi(phoneId, corps) {
 // Photos envoyées par l'agent : identifiant WhatsApp → article (quand le client cite une photo, on sait laquelle)
 const photosEnvoyees = new Map();
 async function envoyer(phoneId, to, { textes = [], images = [] }) {
-  for (const t of textes) await appelApi(phoneId, { to, type: 'text', text: { body: String(t).slice(0, 4000), preview_url: true } });
+  for (const t of textes) {
+    const corps = String(t).slice(0, 4000);
+    noterEnvoiAgent(null, to, corps); // avant l'envoi : l'echo peut arriver très vite
+    const d = await appelApi(phoneId, { to, type: 'text', text: { body: corps, preview_url: true } });
+    noterEnvoiAgent(d?.messages?.[0]?.id, null, null);
+  }
   for (const im of images.slice(0, 6)) {
     if (!im?.url) continue;
+    if (im.legende) noterEnvoiAgent(null, to, String(im.legende).slice(0, 1000));
+    else noterEnvoiAgent(null, to, '');
     const d = await appelApi(phoneId, { to, type: 'image', image: { link: im.url, ...(im.legende ? { caption: String(im.legende).slice(0, 1000) } : {}) } });
     const id = d?.messages?.[0]?.id;
+    noterEnvoiAgent(id, null, null);
     if (id) {
       photosEnvoyees.set(id, { article_id: im.article_id, nom: im.nom || String(im.legende || '').split('\n')[0], tailles: im.tailles });
       if (photosEnvoyees.size > 3000) photosEnvoyees.delete(photosEnvoyees.keys().next().value);
@@ -230,6 +256,11 @@ async function traiter(numero) {
     }
   } catch (e) {
     console.warn('[WhatsApp] réponse de l\'agent impossible :', e.message);
+    // Le client ne doit pas rester sans réponse : message d'attente + alerte au vendeur
+    try {
+      await envoyer(p.phoneId, numero, { textes: ['Merci pour votre message ! Un conseiller Koloun Luxure vous répond dans quelques instants.'] });
+      Notification.create({ boutique_id: agent.BOUTIQUE_ID, type: 'agent_humain', message: `L'agent n'a pas pu répondre à un client WhatsApp (${p.nom || masque(numero)}) : répondez-lui depuis votre téléphone.`.slice(0, 255) }).catch(() => {});
+    } catch { /* rien */ }
   }
 }
 
@@ -284,6 +315,7 @@ exports.recevoir = (req, res) => {
           for (const e of v.message_echoes || []) {
             if (dejaVu(e.id)) continue;
             const client = String(e.to || e.recipient_id || '').replace(/\D/g, '');
+            if (estEnvoiAgent(e, client)) continue; // copie d'un message envoyé par l'agent lui-même
             if (!client) console.warn('[WhatsApp] réponse du vendeur sans numéro de client :', Object.keys(e).join(','));
             noterVendeur(client, e.text?.body || '').catch(() => {});
           }
