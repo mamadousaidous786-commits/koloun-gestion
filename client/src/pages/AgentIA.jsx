@@ -4,7 +4,7 @@ import { FiMessageCircle, FiSend, FiRefreshCw, FiCheck, FiX, FiPhone, FiExternal
 import { FaWhatsapp } from 'react-icons/fa';
 import EnTete from '../components/EnTete';
 import { useAuth } from '../context/AuthContext';
-import { etatAgent, parlerAgent, rendreLaMainAgent, demandesAgent, traiterDemandeAgent } from '../services/agentService';
+import { etatAgent, parlerAgent, rendreLaMainAgent, demandesAgent, traiterDemandeAgent, allumerAgent } from '../services/agentService';
 import { formaterGNF, formaterDate, lienWhatsApp, lienAppel } from '../utils/format';
 
 const nouvelleSession = () => Math.random().toString(36).slice(2, 10);
@@ -36,6 +36,16 @@ export default function AgentIA() {
     catch { toast.error('Action impossible.'); }
   };
 
+  const [bascule, setBascule] = useState(false);
+  const basculer = async () => {
+    const allume = !etat.allume;
+    if (!allume && !window.confirm("Désactiver l'agent ? Il ne répondra plus à aucun client (WhatsApp et boutique en ligne) jusqu'à ce que vous le réactiviez.")) return;
+    setBascule(true);
+    try { const r = await allumerAgent(allume); toast.success(r.message); setEtat((e) => ({ ...e, allume: r.allume })); }
+    catch (e) { toast.error(e.response?.data?.message || 'Action impossible.'); }
+    finally { setBascule(false); }
+  };
+
   const pourcent = etat ? Math.min(100, Math.round((etat.depense_mois / Math.max(etat.budget_mois, 0.01)) * 100)) : 0;
 
   return (
@@ -46,10 +56,21 @@ export default function AgentIA() {
         <div className="card !p-4 mb-5 grid gap-4 sm:grid-cols-3">
           <div>
             <p className="text-xs text-slate-500">État</p>
-            {etat.actif
-              ? <p className="font-semibold text-emerald-700 flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-emerald-500" /> Prêt</p>
-              : <p className="font-semibold text-amber-700 flex items-center gap-1.5"><FiAlertCircle /> Clé IA à ajouter dans Render</p>}
+            {!etat.actif
+              ? <p className="font-semibold text-amber-700 flex items-center gap-1.5"><FiAlertCircle /> Clé IA à ajouter dans Render</p>
+              : etat.allume === false
+                ? <p className="font-semibold text-slate-500 flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-slate-400" /> Désactivé : ne répond pas</p>
+                : <p className="font-semibold text-emerald-700 flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-emerald-500" /> Activé : répond aux clients</p>}
             <p className="text-xs text-slate-500 mt-0.5">Réduction maximum : {etat.remise_max} %</p>
+            {estAdmin && etat.actif && (
+              <button type="button" role="switch" aria-checked={etat.allume !== false} onClick={basculer} disabled={bascule}
+                className={`mt-2 inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-sm font-medium ring-1 transition-colors ${etat.allume !== false ? 'bg-white text-red-700 ring-red-200 hover:bg-red-50' : 'bg-emerald-600 text-white ring-emerald-600 hover:bg-emerald-700'}`}>
+                <span className={`relative inline-block w-8 h-4 rounded-full ${etat.allume !== false ? 'bg-emerald-500' : 'bg-slate-300'}`}>
+                  <span className={`absolute top-0.5 w-3 h-3 rounded-full bg-white transition-all ${etat.allume !== false ? 'left-[18px]' : 'left-0.5'}`} />
+                </span>
+                {bascule ? '…' : etat.allume !== false ? "Désactiver l'agent" : "Activer l'agent"}
+              </button>
+            )}
           </div>
           <div>
             <p className="text-xs text-slate-500">Coût IA ce mois-ci</p>
@@ -96,7 +117,7 @@ export default function AgentIA() {
                   <ul className="mt-3 space-y-1.5 text-sm">
                     {d.lignes.map((l, i) => (
                       <li key={i} className="flex justify-between gap-3">
-                        <a href={l.lien} target="_blank" rel="noreferrer" className="min-w-0 text-slate-800 hover:text-blue-700">{l.nom} · T. {l.taille} × {l.quantite} <FiExternalLink className="inline" size={11} /></a>
+                        <a href={l.lien} target="_blank" rel="noreferrer" className="min-w-0 text-slate-800 hover:text-blue-700">{l.nom}{l.couleur ? <span className="text-slate-500"> · {l.couleur}</span> : null} · T. {l.taille} × {l.quantite} <FiExternalLink className="inline" size={11} /></a>
                         <span className="shrink-0 whitespace-nowrap text-right">
                           {formaterGNF(l.prix * l.quantite)}
                           {l.prix < l.prix_normal && <span className="block text-[11px] text-slate-400 line-through">{formaterGNF(l.prix_normal * l.quantite)}</span>}

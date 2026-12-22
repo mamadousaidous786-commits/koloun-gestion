@@ -102,9 +102,9 @@ async function blocsCatalogue(categorie) {
   const liste = await articles(categorie ? { categorie } : {});
   const blocs = [];
   for (const a of liste) {
-    for (const m of a.modeles) {
+    for (const [i, m] of a.modeles.entries()) {
       if (!m.photo || !m.tailles.length || blocs.length >= 180) continue;
-      blocs.push({ type: 'text', text: `Article ${a.id} « ${a.nom} » — ${gnf(a.prix)} — tailles : ${m.tailles.map((t) => t.taille).join(', ')}` });
+      blocs.push({ type: 'text', text: `Article ${a.id} « ${a.nom} », modèle ${i + 1} — ${gnf(a.prix)} — tailles de CE modèle : ${m.tailles.map((t) => t.taille).join(', ')}` });
       blocs.push({ type: 'image', source: { type: 'url', url: miniature(m.photo) } });
     }
   }
@@ -190,7 +190,12 @@ const OUTILS = [
           type: 'array',
           items: {
             type: 'object',
-            properties: { article_id: { type: 'integer' }, taille: { type: 'string' }, quantite: { type: 'integer' }, prix_unitaire: { type: 'number', description: 'Prix accordé en GNF (prix normal ou réduit)' } },
+            properties: {
+              article_id: { type: 'integer' },
+              modele: { type: 'integer', description: 'Numéro du modèle (couleur) choisi, vu dans le catalogue photo' },
+              couleur: { type: 'string', description: "Couleur(s) de l'article choisi, telles que tu les vois sur la photo (ex. « noir avec swoosh blanc »)" },
+              taille: { type: 'string' }, quantite: { type: 'integer' }, prix_unitaire: { type: 'number', description: 'Prix accordé en GNF (prix normal ou réduit)' },
+            },
             required: ['article_id', 'taille', 'quantite', 'prix_unitaire'],
           },
         },
@@ -225,7 +230,7 @@ ACCUEIL
 - Si le client salue seulement (« bonjour », « salam », « bonsoir », « slt »…), réponds par une salutation chaleureuse et courte : souhaite-lui la bienvenue chez Koloun Luxure, présente-toi comme l'assistant de la boutique, et demande ce qu'il recherche (article, taille, budget). Dis-lui qu'il peut aussi envoyer la photo d'un article. Ne liste pas d'articles tant qu'il n'a rien demandé.
 
 PRISE DE COMMANDE (suis ces étapes dans l'ordre, une question à la fois)
-1. Le client choisit l'article : vérifie qu'il est disponible dans sa taille (chercher_articles) et confirme le prix.
+1. Le client choisit l'article : vérifie qu'il est disponible dans sa taille ET dans la couleur voulue (le bon modèle), et confirme le prix. Dans transmettre_commande, indique toujours le numéro de modèle et la couleur que tu vois.
 2. Demande : « Souhaitez-vous être livré(e) ou passer le récupérer en boutique (Lambanyi, Forage Dadis) ? »
 3. S'il veut être LIVRÉ : demande un numéro de téléphone joignable ET l'adresse de livraison (quartier + repère précis). Les deux sont obligatoires.
    S'il passe EN BOUTIQUE : demande un numéro de téléphone joignable.
@@ -233,6 +238,8 @@ PRISE DE COMMANDE (suis ces étapes dans l'ordre, une question à la fois)
 
 PHOTOS ENVOYÉES PAR LE CLIENT
 - Les photos de TOUT notre stock te sont jointes en miniatures, avec numéro d'article, nom, prix et tailles. Compare la photo du client à CHACUNE (forme, couleur, logo, motifs, bandes, capuche…). Les noms de nos articles sont souvent courts (ex. « Nike & Nocta ») : fie-toi aux PHOTOS, pas aux noms.
+- COULEURS : nos fiches n'indiquent pas toujours les couleurs, c'est à toi de les LIRE sur les photos. Chaque modèle d'un article est en général une couleur différente, avec ses propres tailles. Quand tu parles d'un article, nomme sa couleur telle que tu la vois (ex. « le survêtement noir avec le grand swoosh blanc », « le gris et orange »). Si le client demande une couleur (« vous l'avez en blanc ? », « le gris orange »), regarde les photos du stock (catalogue_visuel) et réponds avec le bon modèle et SES tailles.
+- CAPTURES D'ÉCRAN (souvent tirées d'une vidéo de nos publicités) : l'image peut être floue, coupée ou avec du texte par-dessus. Lis aussi le texte visible (nom, prix) et concentre-toi sur la forme, les couleurs et les logos pour retrouver l'article.
 - Si tu trouves le même article : dis « Oui, nous l'avons ! », donne le prix, les tailles disponibles et le lien. Ne dis JAMAIS qu'un article n'est pas disponible sans avoir regardé toutes les photos du stock (au besoin catalogue_visuel).
 - Si ce n'est pas exactement le même : propose « le plus proche que nous avons » avec envoyer_photos. Si rien ne ressemble : dis-le honnêtement et propose une commande spéciale.
 - Si le client vient d'une PUBLICITÉ (indiqué entre crochets, avec la photo de la pub) : il parle de l'article de la pub ; retrouve-le dans le stock de la même façon et réponds directement à sa question (taille, prix…).
@@ -317,12 +324,13 @@ async function executer(nom, e, ctx) {
     for (const x of e.articles || []) {
       const a = stock.find((s) => s.id === Number(x.article_id));
       if (!a) return { erreur: `Article ${x.article_id} introuvable ou épuisé.` };
-      const dispo = a.modeles.flatMap((m) => m.tailles).filter((t) => String(t.taille).toLowerCase() === String(x.taille).toLowerCase()).reduce((s, t) => s + t.stock, 0);
+      const modele = Number(x.modele) > 0 ? a.modeles[Number(x.modele) - 1] : null; // couleur précise choisie
+      const dispo = (modele ? [modele] : a.modeles).flatMap((m) => m.tailles).filter((t) => String(t.taille).toLowerCase() === String(x.taille).toLowerCase()).reduce((s, t) => s + t.stock, 0);
       const qte = Math.max(1, Math.floor(Number(x.quantite) || 1));
-      if (dispo < qte) return { erreur: `« ${a.nom} » en taille ${x.taille} : seulement ${dispo} en stock.` };
+      if (dispo < qte) return { erreur: `« ${a.nom} »${x.couleur ? ` (${x.couleur})` : ''} en taille ${x.taille} : seulement ${dispo} en stock${modele ? ' pour cette couleur' : ''}.` };
       const prix = Math.max(nombre(x.prix_unitaire), 0);
       if (prix < prixPlancher(a.prix)) return { erreur: `Prix trop bas pour « ${a.nom} » (minimum ${gnf(prixPlancher(a.prix))}). Il faut l'accord du vendeur.` };
-      lignes.push({ article_id: a.id, nom: a.nom, taille: x.taille, quantite: qte, prix_normal: a.prix, prix: Math.min(prix, a.prix), lien: `${SITE()}/article/${a.id}` });
+      lignes.push({ article_id: a.id, nom: a.nom, couleur: x.couleur ? String(x.couleur).slice(0, 80) : undefined, photo: modele?.photo || undefined, taille: x.taille, quantite: qte, prix_normal: a.prix, prix: Math.min(prix, a.prix), lien: `${SITE()}/article/${a.id}` });
     }
     if (!lignes.length) return { erreur: 'Aucun article dans la commande.' };
     if (e.mode === 'livraison' && !String(e.adresse || '').trim()) return { erreur: "Il manque l'adresse de livraison (quartier et repère)." };
