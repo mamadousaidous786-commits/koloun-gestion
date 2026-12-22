@@ -20,9 +20,11 @@ const MODELE = process.env.AGENT_MODELE || 'claude-haiku-5-5';
 const API_URL = (process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com').replace(/\/$/, '');
 const REMISE_MAX = Math.min(50, Math.max(0, Number(process.env.AGENT_REMISE_MAX ?? 10))); // en %
 const BUDGET_MOIS = Number(process.env.AGENT_BUDGET_MOIS ?? 10); // en dollars
-// Prix du modèle (dollars par million de jetons) — à ajuster si le modèle change
-const PRIX_ENTREE = Number(process.env.AGENT_PRIX_ENTREE ?? 0.10);
-const PRIX_SORTIE = Number(process.env.AGENT_PRIX_SORTIE ?? 0.50);
+// Prix du modèle (dollars par million de jetons), selon le modèle choisi dans Render (AGENT_MODELE)
+//   claude-haiku-5-5 : le moins cher · claude-sonnet-5-5 : bien plus performant (recommandé) · claude-opus-5-5 : le plus fort
+const PRIX_DEFAUT = /opus/.test(MODELE) ? [4, 20] : /sonnet/.test(MODELE) ? [2, 10] : [0.10, 0.50];
+const PRIX_ENTREE = Number(process.env.AGENT_PRIX_ENTREE ?? PRIX_DEFAUT[0]);
+const PRIX_SORTIE = Number(process.env.AGENT_PRIX_SORTIE ?? PRIX_DEFAUT[1]);
 const SITE = () => (process.env.BOUTIQUE_URL || 'https://www.kolounluxure.com').replace(/\/$/, '');
 const API_PUBLIQUE = () => (process.env.API_PUBLIQUE_URL || 'https://koloun-gestion-1.onrender.com').replace(/\/$/, '');
 
@@ -229,6 +231,7 @@ LA BOUTIQUE
 PLUSIEURS MESSAGES OU PHOTOS D'UN COUP
 - Le client envoie souvent plusieurs messages ou photos à la suite : tu les reçois ensemble. Réponds à TOUT en un seul message (ex. une ligne par article : couleur, prix, tailles). Fais tes recherches rapidement (une ou deux, pas plus) puis réponds.
 - Ne dis jamais « je vais vérifier » ou « je reviens vers vous » : vérifie tout de suite avec tes outils, puis réponds.
+- SUIVI DE LA CONVERSATION : souviens-toi de l'article dont on parle déjà (celui de la pub ou de ta réponse précédente). Si le client répond « taille 41 », « en noir », « je prends », il parle de CET article : ne lui redemande jamais de quel article il s'agit. Vérifie la taille et la couleur demandées (catalogue_visuel pour les couleurs) et avance vers la commande.
 
 ACCUEIL
 - Si le client salue seulement (« bonjour », « salam », « bonsoir », « slt »…), réponds par une salutation chaleureuse et courte : souhaite-lui la bienvenue chez Koloun Luxure, présente-toi comme l'assistant de la boutique, et demande ce qu'il recherche (article, taille, budget). Dis-lui qu'il peut aussi envoyer la photo d'un article. Ne liste pas d'articles tant qu'il n'a rien demandé.
@@ -454,12 +457,23 @@ async function repondre({ canal, identifiant, texte, nom, telephone, photos = []
     }
     entree += d.usage?.input_tokens || 0; sortieJetons += d.usage?.output_tokens || 0;
     const contenu = d.content || [];
-    messages.push({ role: 'assistant', content: contenu }); nouveaux.push({ role: 'assistant', content: contenu });
     const appels = contenu.filter((b) => b.type === 'tool_use');
     if (d.stop_reason !== 'tool_use' || !appels.length) {
       textes = contenu.filter((b) => b.type === 'text').map((b) => b.text.trim()).filter(Boolean);
+      if (!textes.length && !ctx.humain) {
+        // Réponse vide (ou coupée) : on redemande une vraie réponse au client, sans outils
+        console.warn(`[Agent] réponse vide (${d.stop_reason}, ${contenu.map((b) => b.type).join(',') || 'rien'}) : nouvel essai`);
+        const relance = [...messages, { role: 'user', content: "[Note interne : réponds maintenant au client, en tenant compte de toute la conversation et de ce que tu as trouvé. Ne pose pas de question déjà répondue.]" }];
+        const d2 = await appelerModele({ ...demande, messages: relance, tool_choice: { type: 'none' } });
+        entree += d2.usage?.input_tokens || 0; sortieJetons += d2.usage?.output_tokens || 0;
+        const c2 = (d2.content || []).filter((b) => b.type === 'text');
+        textes = c2.map((b) => b.text.trim()).filter(Boolean);
+        if (textes.length) { nouveaux.push({ role: 'assistant', content: c2 }); break; }
+      }
+      if (textes.length) { messages.push({ role: 'assistant', content: contenu }); nouveaux.push({ role: 'assistant', content: contenu }); }
       break;
     }
+    messages.push({ role: 'assistant', content: contenu }); nouveaux.push({ role: 'assistant', content: contenu });
     const resultats = [];
     for (const a of appels) {
       let r;
