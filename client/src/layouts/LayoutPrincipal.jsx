@@ -11,6 +11,7 @@ import BoutonInstaller from '../components/BoutonInstaller';
 import BoutonAlertes from '../components/BoutonAlertes';
 import { resynchroniserAlertes } from '../utils/pwa';
 import api, { prechargerDonnees } from '../services/api';
+import { toast } from 'react-toastify';
 
 export default function LayoutPrincipal() {
   const { utilisateur, deconnexion, estAdmin } = useAuth();
@@ -88,6 +89,50 @@ export default function LayoutPrincipal() {
     return () => { flux?.close(); clearInterval(minuteur); window.removeEventListener('kl-messages-lus', lire); document.removeEventListener('visibilitychange', lire); };
   }, []);
 
+  // Notifications : pastille du nombre non lues + fenêtre et son quand une commande arrive
+  const [notifsNonLues, setNotifsNonLues] = useState(0);
+  useEffect(() => {
+    const IMPORTANTES = { commande_agent: '/agent', commande_boutique: '/messages', reservation_en_ligne: '/reservations', agent_humain: '/agent' };
+    const bip = () => {
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        [0, 0.18].forEach((t, i) => {
+          const o = ctx.createOscillator(); const g = ctx.createGain();
+          o.frequency.value = i ? 1046 : 784; o.connect(g); g.connect(ctx.destination);
+          g.gain.setValueAtTime(0.0001, ctx.currentTime + t);
+          g.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + t + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + t + 0.16);
+          o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.18);
+        });
+      } catch { /* son impossible : la fenêtre suffit */ }
+    };
+    const lire = () => {
+      if (document.visibilityState !== 'visible') return;
+      api.get('/notifications').then(({ data }) => {
+        const liste = Array.isArray(data) ? data : [];
+        const nonLues = liste.filter((n) => !n.lue);
+        setNotifsNonLues(nonLues.length);
+        // Alerte une seule fois par notification (mémorisé sur cet appareil)
+        const dejaVu = Number(localStorage.getItem('kl_notif_alertee') || 0);
+        const nouvelles = nonLues.filter((n) => IMPORTANTES[n.type] && n.id > dejaVu && Date.now() - new Date(n.created_at).getTime() < 6 * 3600000);
+        const maxId = Math.max(dejaVu, ...liste.map((n) => n.id || 0));
+        if (!dejaVu) { localStorage.setItem('kl_notif_alertee', String(maxId)); return; } // premier passage : pas d'alerte sur l'historique
+        localStorage.setItem('kl_notif_alertee', String(maxId));
+        if (!nouvelles.length) return;
+        bip();
+        nouvelles.slice(0, 3).forEach((n) => toast.info(n.message, {
+          icon: n.type === 'agent_humain' ? '💬' : '🛍️', autoClose: 20000,
+          onClick: () => navigate(IMPORTANTES[n.type]),
+        }));
+      }).catch(() => {});
+    };
+    lire();
+    const minuteur = setInterval(lire, 30000);
+    window.addEventListener('kl-notifs-maj', lire);
+    document.addEventListener('visibilitychange', lire);
+    return () => { clearInterval(minuteur); window.removeEventListener('kl-notifs-maj', lire); document.removeEventListener('visibilitychange', lire); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   const lien = ({ isActive }) =>
     `group flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${
       isActive
@@ -163,7 +208,7 @@ export default function LayoutPrincipal() {
           )}
 
           <Section titre="Suivi">
-            <Lien to="/notifications" icone={<FiBell />}>Notifications</Lien>
+            <Lien to="/notifications" icone={<FiBell />} pastille={notifsNonLues}>Notifications</Lien>
           </Section>
         </nav>
 
@@ -182,7 +227,7 @@ export default function LayoutPrincipal() {
       <div className="flex-1 flex flex-col min-w-0">
         {/* Barre du haut sur mobile */}
         <header className="md:hidden flex items-center justify-between px-4 py-3 bg-marine-800 sticky top-0 z-30 shadow-md">
-          <button onClick={() => setMenuOuvert(true)} className="relative text-white p-1" aria-label="Menu"><FiMenu size={22} />{messagesNonLus > 0 && <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-marine-800" />}</button>
+          <button onClick={() => setMenuOuvert(true)} className="relative text-white p-1" aria-label="Menu"><FiMenu size={22} />{(messagesNonLus > 0 || notifsNonLues > 0) && <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-marine-800" />}</button>
           <span className="text-white font-semibold text-sm">Koloun Luxure</span>
           <img src={logo} alt="" className="w-8 h-8 object-cover rounded-full ring-2 ring-white/20" />
         </header>

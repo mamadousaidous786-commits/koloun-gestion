@@ -5,7 +5,8 @@ import { listerNotifications, marquerLue, supprimerNotification, supprimerToutes
 export default function Notifications() {
   const [notifications, setNotifications] = useState([]);
 
-  const charger = () => listerNotifications().then(setNotifications).catch(() => {});
+  // Met aussi à jour la pastille rouge du menu
+  const charger = () => listerNotifications().then((l) => { setNotifications(l); window.dispatchEvent(new Event('kl-notifs-maj')); }).catch(() => {});
   useEffect(charger, []);
 
   const lire = async (id) => { await marquerLue(id); charger(); };

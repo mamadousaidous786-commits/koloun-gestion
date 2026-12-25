@@ -21,8 +21,13 @@ const TITRES = {
   reservation_en_ligne: '🔖 Nouvelle réservation en ligne',
   reservation_relance: '⏰ Réservation à relancer',
   reservation_expiree: '⌛ Réservation expirée',
-  commande_agent: '🤖 Commande transmise par l\'agent',
+  commande_agent: '🛍️ Nouvelle commande WhatsApp (agent IA)',
+  commande_boutique: '🛍️ Nouvelle commande en ligne',
+  agent_humain: '💬 Un client attend une réponse',
 };
+
+// Page de Gestion ouverte quand on touche l'alerte
+const PAGES = { commande_agent: '/agent', agent_humain: '/agent', commande_boutique: '/messages' };
 
 // Envoie une alerte aux appareils de la boutique (par défaut : aux administrateurs)
 async function envoyerAlerte(boutique_id, { titre, corps, url = '/notifications', tag, urgent = false }, roles = ['admin'], exclureUtilisateur = null) {
@@ -51,9 +56,9 @@ function brancherNotifications(Notification) {
     return envoyerAlerte(n.boutique_id, {
       titre: TITRES[n.type] || 'Koloun Luxure',
       corps: n.message,
-      url: livraison ? '/livraisons' : n.type.startsWith('reservation_') ? '/reservations' : '/notifications',
+      url: PAGES[n.type] || (livraison ? '/livraisons' : n.type.startsWith('reservation_') ? '/reservations' : '/notifications'),
       tag: `${n.type}-${n.id || Date.now()}`,
-      urgent: n.type === 'rupture_stock',
+      urgent: ['rupture_stock', 'commande_agent', 'commande_boutique'].includes(n.type), // reste affichée jusqu'à ce qu'on la touche
     }, livraison ? ['admin', 'utilisateur'] : ['admin'], livraison ? n.utilisateur_id : null);
   };
   const apresValidation = (options, fn) => (options && options.transaction ? options.transaction.afterCommit(fn) : fn());
